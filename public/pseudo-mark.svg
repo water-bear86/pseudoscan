@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <title>PSEUDO Penrose triangle</title>
+  <path fill="#28556B" fill-rule="evenodd"
+    d="M42 6.43H54L96 79.18 90 89.57H6L0 79.18ZM48 37.61 66 68.78H30Z"/>
+  <path fill="#31A69B" d="M42 6.43H54L96 79.18H24L30 68.78H78Z"/>
+  <path fill="#70F7DC" d="M6 89.57 0 79.18 42 6.43 78 68.78H66L42 27.22Z"/>
+</svg>

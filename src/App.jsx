@@ -1,0 +1,1289 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import GraphCanvas from './GraphCanvas.jsx';
+import FlowView from './FlowView.jsx';
+import Inspector from './Inspector.jsx';
+import {
+  getCreator,
+  getFunding,
+  getReplay,
+  getTrace,
+  getLaunch,
+  searchTarget,
+  runJob,
+  getNames,
+  resolveName,
+  getNeighborsOf,
+} from './api.js';
+import { short, canon } from './util.js';
+
+import { withLabels, lookupNames, flowIds, withName } from './flight/labels.js';
+
+const ReplayView = lazy(() => import('./ReplayView.jsx'));
+const FlightView = lazy(() => import('./FlightView.jsx'));
+const isName = (s) => /\.(sol|sns)$/i.test(s.trim());
+const hostOf = (u) => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+};
+
+export default function App() {
+  const [mode, setMode] = useState('explore');
+  const [replay, setReplay] = useState(null);
+  const [replayQuery, setReplayQuery] = useState('');
+  const replayMemory = useRef({});
+  const [replayVersion, setReplayVersion] = useState(0);
+  const replayRequest = useRef(null);
+  const replayMode = mode === 'replay';
+  const [trace, setTrace] = useState(null);
+  const [mintQuery, setMintQuery] = useState('');
+  const [launchResult, setLaunchResult] = useState(null);
+  const displayTrace = mode === 'explore' && !!trace;
+  const [addr, setAddr] = useState('');
+  const inputValue = replayMode ? replayQuery : mode === 'mint' ? mintQuery : addr;
+  const target = searchTarget(inputValue, replayMode ? 'mint' : mode);
+  const [addrB, setAddrB] = useState('');
+  const [depth, setDepth] = useState(1);
+  const [graph, setGraph] = useState(null);
+  const [pathResult, setPathResult] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [progress, setProgress] = useState(null);
+  const [error, setError] = useState(null);
+  const [rpcUrl, setRpcUrl] = useState(() =>
+    import.meta.env.PROD ? '' : localStorage.getItem('psuedo.rpcUrl') || '',
+  );
+  const [showSettings, setShowSettings] = useState(false);
+  const [defaultRpc, setDefaultRpc] = useState('');
+  const [spatial, setSpatial] = useState(true);
+  const [profiles, setProfiles] = useState({});
+  const [branches, setBranches] = useState([]);
+  const [center, setCenter] = useState('');
+  const [generation, setGeneration] = useState(0);
+  const pathVersion = useRef(0);
+  const search = useRef(null);
+  const landingMotion = useRef({ seen: false, paused: false });
+  const version = useRef(0);
+  useEffect(() => {
+    const focus = (e) => {
+      if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+        e.preventDefault();
+        search.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', focus);
+    return () => window.removeEventListener('keydown', focus);
+  }, []);
+  const [flow, setFlow] = useState(null);
+  const landing = replayMode
+    ? !replay
+    : mode === 'mint'
+      ? !launchResult
+      : mode === 'path'
+        ? !pathResult
+        : !flow && !trace;
+  const [history, setHistory] = useState([]); // [{ address, name }] visited series
+  const [pending, setPending] = useState(null); // { address } next center loading (keep old view live)
+
+  useEffect(() => {
+    if (import.meta.env.PROD || (landing && !showSettings)) return;
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((d) => setDefaultRpc(d.rpc || ''))
+      .catch(() => {});
+  }, [landing, showSettings]);
+
+  const rpcParam = import.meta.env.PROD ? undefined : rpcUrl.trim() || undefined;
+  const effRpc = rpcParam || defaultRpc;
+  const isPublic = !effRpc || effRpc.includes('api.mainnet-beta.solana.com');
+  const updateRpc = (url) => {
+    const v = (url || '').trim();
+    setRpcUrl(v);
+    if (v) localStorage.setItem('psuedo.rpcUrl', v);
+    else localStorage.removeItem('psuedo.rpcUrl');
+  };
+
+  const pathNodes = useMemo(() => {
+    if (!pathResult?.found) return null;
+    return new Set(pathResult.path);
+  }, [pathResult]);
+
+  const pathLinks = useMemo(() => {
+    if (!pathResult?.found || !pathResult.path) return null;
+    const s = new Set();
+    for (let i = 0; i < pathResult.path.length - 1; i++) {
+      s.add(canon(pathResult.path[i], pathResult.path[i + 1]));
+    }
+    return s;
+  }, [pathResult]);
+
+  const neighbors = useMemo(() => {
+    if (!selected || !graph) return [];
+    const id = selected.id;
+    return graph.links
+      .filter((l) => {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        return s === id || t === id;
+      })
+      .map((l) => {
+        const s = typeof l.source === 'object' ? l.source.id : l.source;
+        const t = typeof l.target === 'object' ? l.target.id : l.target;
+        return { id: s === id ? t : s, count: l.count };
+      })
+      .sort((a, b) => b.count - a.count);
+  }, [selected, graph]);
+
+  function home() {
+    if (loading) return;
+    ++version.current;
+    ++pathVersion.current;
+    setMode('explore');
+    setAddr('');
+    setAddrB('');
+    setMintQuery('');
+    setReplay(null);
+    setReplayQuery('');
+    replayMemory.current = {};
+    setLaunchResult(null);
+    setTrace(null);
+    setFlow(null);
+    setGraph(null);
+    setBranches([]);
+    setProfiles({});
+    setHistory([]);
+    setPathResult(null);
+    setSelected(null);
+    setError(null);
+    setShowSettings(false);
+    setCenter('');
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+
+  const loadFlow = async (address) => {
+    setTrace(null);
+    const id = ++version.current;
+    setLoading(true);
+    setError(null);
+    setSelected(null);
+    setPathResult(null);
+    try {
+      const n = await getNeighborsOf(address, rpcParam);
+      if (id !== version.current) return null;
+      setGeneration(id);
+      setCenter(address);
+      setBranches([]);
+      const labeled = withLabels(n);
+      setFlow(labeled);
+      // Render local labels immediately, then add optional primary domains.
+      lookupNames(flowIds(n), getNames, () => id === version.current).then((names) => {
+        if (id === version.current) setFlow(withLabels(labeled, names));
+      });
+      return labeled.centerName || null;
+    } catch (e) {
+      setError(e.message);
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const recenter = async (address) => {
+    setPending({ address });
+    const name = await loadFlow(address);
+    setPending(null);
+    setHistory((h) => {
+      const last = h[h.length - 1];
+      if (last && last.address === address) return h;
+      return [...h, { address, name }];
+    });
+  };
+
+  const jumpTo = async (idx) => {
+    const target = history[idx];
+    if (!target) return;
+    setHistory((h) => h.slice(0, idx + 1));
+    setPending({ address: target.address });
+    await loadFlow(target.address);
+    setPending(null);
+  };
+
+  const lookup = async (kind, id, proof) => {
+    if (loading) return;
+    if (!id) return setError('Enter a Solana token mint.');
+    const seq = ++version.current;
+    const launch = kind === 'mint';
+    setMode(launch ? 'mint' : 'explore');
+    setError(null);
+    setLoading(true);
+    setSelected(null);
+    if (launch) {
+      setMintQuery(id);
+      if (!proof) setLaunchResult(null);
+    } else {
+      setAddr(id);
+      setTrace(null);
+    }
+    try {
+      const response = launch ? await getLaunch(id, rpcParam, proof) : await getTrace(id, rpcParam);
+      if (version.current !== seq) return;
+      if (launch) setLaunchResult(response);
+      else {
+        setTrace(response);
+        setHistory([]);
+      }
+    } catch (e) {
+      if (version.current === seq) setError(e.message);
+    } finally {
+      if (version.current === seq) setLoading(false);
+    }
+  };
+  async function loadReplay(mint, params) {
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint || '')) {
+      setError('Paste a Solana token mint or Pump.fun coin link.');
+      return;
+    }
+    const controller = new AbortController();
+    replayRequest.current = controller;
+    setReplayQuery(mint);
+    setMode('replay');
+    setError(null);
+    setLoading(true);
+    try {
+      const data = await getReplay(mint, 1, controller.signal);
+      if (controller.signal.aborted) return;
+      const side = params?.get('side');
+      const time = Number(params?.get('group'));
+      const selected = params?.get('wallet');
+      replayMemory.current = {
+        at: Number(params?.get('at')) || undefined,
+        group: ['buy', 'sell'].includes(side) && Number.isSafeInteger(time) && time > 0 ? { side, time } : null,
+        selected: selected && data.trades.some(t => t.address === selected) ? selected : null,
+      };
+      setReplayVersion(v => v + 1);
+      setReplay(data);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e.message);
+    } finally {
+      if (replayRequest.current === controller) {
+        replayRequest.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  const traceId = (id) => lookup('transaction', id);
+  const openMint = (id) => lookup('mint', id);
+  const openWallet = (id) => {
+    if (loading) return;
+    setMode('explore');
+    setAddr(id);
+    setHistory([]);
+    loadFlow(id);
+  };
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const tx = params.get('tx');
+    const mint = params.get('mint');
+    if (params.has('replay')) {
+      setMode('replay');
+      loadReplay(params.get('replay'), params);
+    } else if (tx) traceId(tx);
+    else if (mint) openMint(mint);
+  }, []);
+
+  const run = async () => {
+    if (replayMode) return loadReplay(target?.kind === 'mint' ? target.id : null);
+    let a = addr.trim();
+    let b = addrB.trim();
+    if (mode !== 'path') {
+      if (!target) return setError('Use a mainnet Solscan, Solana Explorer or Pump.fun link.');
+      if (mode === 'mint' && target.kind !== 'mint')
+        return setError('Paste the token mint first. You can verify a transaction in the report.');
+      if (target.kind !== 'wallet') return lookup(target.kind, target.id);
+      a = target.id;
+      if (!a) return setError('Enter a Solana wallet address, .sol name or transaction ID.');
+    }
+    if (mode === 'path' && (!a || !b)) return setError('Enter both addresses');
+    if (
+      [a, ...(mode === 'path' ? [b] : [])].some(
+        (key) => !isName(key) && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(key),
+      )
+    )
+      return setError('Check the Solana address, transaction ID or .sol name.');
+
+    setError(null);
+    setPathResult(null);
+    setSelected(null);
+
+    try {
+      if (mode === 'explore') {
+        let r = a;
+        if (isName(a)) {
+          setLoading(true);
+          r = await resolveName(a);
+          if (!r) throw new Error(`Could not resolve "${a}"`);
+        }
+        const name = await loadFlow(r);
+        setHistory([{ address: r, name }]);
+      } else {
+        pathVersion.current++;
+        setLoading(true);
+        setProgress(null);
+        if (isName(a)) {
+          const r = await resolveName(a);
+          if (!r) throw new Error(`Could not resolve "${a}"`);
+          a = r;
+        }
+        if (isName(b)) {
+          const r = await resolveName(b);
+          if (!r) throw new Error(`Could not resolve "${b}"`);
+          b = r;
+        }
+        const r = await runJob(
+          '/api/path',
+          { from: a, to: b, maxDepth: depth, rpcUrl: rpcParam },
+          setProgress,
+        );
+        setPathResult(r);
+        const g = buildPathGraph(a, b, r);
+        setGraph(g);
+        enrich(g);
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+      setProgress(null);
+    }
+  };
+
+  const enrich = async (g, id = pathVersion.current) => {
+    if (!g || !g.nodes?.length) return;
+    try {
+      const names = await lookupNames(
+        g.nodes.filter((n) => !n.name && !n.label).map((n) => n.id),
+        getNames,
+        () => id === pathVersion.current,
+      );
+      if (id !== pathVersion.current) return;
+      // Names can arrive after a later branch. Merge into the live model.
+      setGraph(
+        (current) =>
+          current && {
+            ...current,
+            nodes: current.nodes.map((n) => withName(n, names)),
+          },
+      );
+    } catch {
+      /* names are best-effort */
+    }
+  };
+
+  const crawlFrom = (id) => {
+    setAddr(id);
+    setMode('explore');
+    setPathResult(null);
+    loadFlow(id).then((name) => setHistory([{ address: id, name }]));
+  };
+
+  const expand = async (id) => {
+    if (!graph) return false;
+    const request = pathVersion.current;
+    setError(null);
+    try {
+      const add = await runJob('/api/crawl', { address: id, depth: 1, rpcUrl: rpcParam });
+      if (request !== pathVersion.current) return false;
+      const merged = mergeGraph(graph, add, id);
+      setGraph(merged);
+      enrich(merged, request);
+      return true;
+    } catch (e) {
+      setError(e.message);
+      return false;
+    }
+  };
+
+  const pathTo = (id) => {
+    setAddrB(id);
+    setMode('path');
+  };
+
+  const root = graph?.root || addr;
+  const display3d = spatial && (mode === 'explore' || (mode === 'path' && !!pathResult?.found));
+  const flatFlow = useMemo(
+    () => (!display3d && flow ? withLabels(flow, profiles) : flow),
+    [display3d, flow, profiles],
+  );
+  const fallback = () => {
+    setSpatial(false);
+    setError('3D needs WebGL 2. Showing the 2D view.');
+  };
+
+  return (
+    <div className={'app psuedo' + (display3d ? ' spatial' : '') + (landing ? ' landing' : '')}>
+      {landing && (
+        <Suspense fallback={null}>
+          <FlightView landing motion={landingMotion} />
+        </Suspense>
+      )}
+      <header className="topbar">
+        <button
+          className="brand"
+          aria-label="PSEUDO — New search"
+          title="New search"
+          onClick={home}
+          disabled={loading}
+        >
+          <img className="ps-mark" src="/pseudo-mark.svg" width="36" alt="" />
+          <div>
+            <img className="ps-wordmark" src="/pseudo.svg" width="5551" height="1024" alt="PSEUDO" />
+            {!landing && <div className="brand-sub">Is Anon Anonymous?</div>}
+          </div>
+        </button>
+        <div className="ps-query">
+          {landing && (
+            <div className="ps-intro">
+              <h1>
+                Is <em>Anon</em> Anonymous?
+              </h1>
+              <p>
+                {replayMode
+                  ? 'Replay the buys and sells behind a Solana token’s price.'
+                  : mode === 'mint'
+                    ? 'Find who signed a Solana token launch and explore the wallets involved.'
+                    : mode === 'path'
+                      ? 'See how two Solana wallets are connected through transfers.'
+                      : 'Trace Solana transfers and discover the wallets behind them.'}
+              </p>
+            </div>
+          )}
+          <nav className="ps-tabs" aria-label="Search type">
+            {[
+              ['explore', landing ? 'Trace funds' : 'Explore'],
+              ['path', landing ? 'Find a link' : 'Find link'],
+              ['mint', 'FindMyRugger'],
+              ['replay', 'Replay'],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                aria-pressed={mode === id}
+                disabled={loading}
+                onClick={() => {
+                  if (id === 'path' && trace && addr === trace.signature) setAddr('');
+                  if (id === 'explore' && trace) setAddr(trace.signature);
+                  setMode(id);
+                  setError(null);
+                  setSelected(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+          <form
+            className="ps-search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!loading) run();
+            }}
+          >
+            <label>
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                fill="none"
+              >
+                <circle cx="10" cy="10" r="6.8" />
+                <path d="m15 15 5.5 5.5" />
+              </svg>
+              <input
+                ref={search}
+                aria-label={
+                  mode === 'mint'
+                    ? 'Token mint'
+                    : replayMode
+                      ? 'Replay token mint'
+                      : mode === 'path'
+                        ? 'From wallet'
+                        : 'Wallet or transaction ID'
+                }
+                value={inputValue}
+                onChange={(e) =>
+                  replayMode
+                    ? setReplayQuery(e.target.value)
+                    : mode === 'mint'
+                      ? setMintQuery(e.target.value)
+                      : setAddr(e.target.value)
+                }
+                placeholder={
+                  mode === 'mint'
+                    ? 'Token mint or Solscan token link'
+                    : replayMode
+                      ? 'Token mint or Pump.fun link'
+                      : mode === 'explore'
+                        ? 'Wallet, .sol name or transaction ID'
+                        : 'From wallet'
+                }
+                autoComplete="off"
+                spellCheck="false"
+              />
+            </label>
+            {mode === 'path' && (
+              <>
+                <input
+                  aria-label="Destination address"
+                  value={addrB}
+                  onChange={(e) => setAddrB(e.target.value)}
+                  placeholder="To wallet"
+                  spellCheck="false"
+                />
+                <select
+                  aria-label="Search depth"
+                  value={depth}
+                  onChange={(e) => setDepth(Number(e.target.value))}
+                >
+                  {[1, 2, 3].map((d) => (
+                    <option key={d} value={d}>
+                      Depth {d}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            <button className="ps-scan" disabled={loading}>
+              {loading
+                ? 'Searching…'
+                : replayMode
+                  ? 'Replay'
+                  : mode === 'path'
+                    ? 'Find path'
+                    : target?.kind === 'mint'
+                      ? 'Look up'
+                      : 'Trace'}
+            </button>
+          </form>
+          {replayMode && loading && (
+            <div className="replay-loading" role="status">
+              Reading pool trades from CoinGecko…
+              <button type="button" onClick={() => replayRequest.current?.abort()}>Cancel</button>
+            </div>
+          )}
+          {landing && error && (
+            <div role="alert" className="landing-error">
+              {error}
+            </div>
+          )}
+        </div>
+        <div className="topbar-right">
+          {landing && (
+            <span className="ps-solana">
+              <svg aria-hidden="true" viewBox="0 0 24 20" width="17" fill="currentColor">
+                <path d="M4 1H24L20 5H0ZM0 8H20L24 12H4ZM4 15H24L20 19H0Z" />
+              </svg>
+              Solana
+            </span>
+          )}
+          <div className="ps-switch" hidden={landing || mode === 'mint' || replayMode}>
+            <button
+              aria-pressed={!spatial}
+              onClick={() => {
+                setSpatial(false);
+                setError(null);
+              }}
+            >
+              2D
+            </button>
+            <button
+              aria-pressed={spatial}
+              onClick={() => {
+                setSpatial(true);
+                setError(null);
+                setSelected(null);
+              }}
+            >
+              3D
+            </button>
+          </div>
+          {!import.meta.env.PROD && <div className="settings-wrap">
+            <button
+              className="icon-btn gear"
+              onClick={() => setShowSettings(!showSettings)}
+              title="RPC endpoint"
+            >
+              ⚙
+            </button>
+            {showSettings && (
+              <div className="settings-pop">
+                <div className="settings-title">RPC endpoint</div>
+                <input
+                  className="settings-input"
+                  placeholder="Helius / QuickNode URL"
+                  value={rpcUrl}
+                  onChange={(e) => updateRpc(e.target.value)}
+                  spellCheck={false}
+                />
+                <div className="settings-meta">
+                  active: <span className="mono">{effRpc ? hostOf(effRpc) : 'server default'}</span>
+                </div>
+              </div>
+            )}
+          </div>}
+        </div>
+      </header>
+
+      {!landing && (
+        <>
+          {error && (
+            <div className="error-banner" role="alert">
+              {error}
+            </div>
+          )}
+
+          {!spatial && !trace && mode === 'explore' && history.length > 0 && (
+            <div className="breadcrumbs">
+              <span className="crumb-label">trail</span>
+              {history.map((h, i) => (
+                <span className="crumb-wrap" key={`${i}-${h.address.slice(0, 8)}`}>
+                  {i > 0 && <span className="crumb-sep">›</span>}
+                  <button
+                    className={i === history.length - 1 ? 'crumb current' : 'crumb'}
+                    onClick={() => i < history.length - 1 && jumpTo(i)}
+                    title={h.address}
+                  >
+                    {h.name || short(h.address)}
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {!spatial && mode === 'path' && pathResult?.found && (
+            <div className="path-banner">
+              <span className="path-hops">
+                {pathResult.hops} hop{pathResult.hops === 1 ? '' : 's'}
+              </span>
+              <div className="path-chain">
+                {pathResult.path.map((p, i) => (
+                  <span key={i} className="path-step">
+                    <span className="mono">{short(p)}</span>
+                    {i < pathResult.path.length - 1 && <span className="path-arrow">↔</span>}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          {mode === 'path' && pathResult && !pathResult.found && (
+            <div className="path-banner none">
+              No link found within depth {depth}
+              {pathResult.reason === 'budget' ? ' (search budget reached)' : ''} — tried{' '}
+              {pathResult.explored} wallets.
+            </div>
+          )}
+
+          <div className="stage">
+            {replayMode ? (
+              <Suspense
+                fallback={
+                  <div className="overlay">
+                    <div className="spinner" />
+                  </div>
+                }
+              >
+                <ReplayView
+                  key={replayVersion}
+                  data={replay}
+                  memory={replayMemory}
+                  onData={setReplay}
+                  onTrace={traceId}
+                  onWallet={openWallet}
+                />
+              </Suspense>
+            ) : mode === 'mint' ? (
+              <section className="rug-view" aria-label="Token creator lookup">
+                <RugReport
+                  key={launchResult.mint + ':' + (launchResult.signature || '')}
+                  result={launchResult}
+                  rpcUrl={rpcParam}
+                  onVerify={(sig) => lookup('mint', launchResult.mint, sig)}
+                  onWallet={openWallet}
+                  onTrace={traceId}
+                />
+              </section>
+            ) : displayTrace ? (
+              <Suspense
+                fallback={
+                  <div className="overlay">
+                    <div className="spinner" />
+                  </div>
+                }
+              >
+                <FlightView
+                  key={trace.signature}
+                  trace={trace}
+                  spatial={spatial}
+                  rpcUrl={rpcParam}
+                  onFallback={fallback}
+                  onExit={home}
+                  onTrace={traceId}
+                  onWallet={openWallet}
+                  onMint={openMint}
+                />
+              </Suspense>
+            ) : display3d ? (
+              <Suspense
+                fallback={
+                  <div className="overlay">
+                    <div className="spinner" />
+                  </div>
+                }
+              >
+                <FlightView
+                  key={mode === 'explore' ? center + ':' + generation : pathResult.path.join(':')}
+                  center={center}
+                  flow={flow}
+                  branches={branches}
+                  setBranches={setBranches}
+                  graph={mode === 'path' ? graph : null}
+                  path={mode === 'path' ? pathResult.path : null}
+                  onTrace={traceId}
+                  profiles={profiles}
+                  setProfiles={setProfiles}
+                  rpcUrl={rpcParam}
+                  onFallback={fallback}
+                  onExpandPath={expand}
+                  loading={loading}
+                />
+              </Suspense>
+            ) : mode === 'explore' ? (
+              <FlowView
+                center={center}
+                centerName={flatFlow?.centerName}
+                data={flatFlow}
+                loading={loading}
+                pending={pending}
+                onRecenter={recenter}
+              />
+            ) : (
+              <>
+                <GraphCanvas
+                  graph={graph}
+                  root={root}
+                  pathNodes={pathNodes}
+                  pathLinks={pathLinks}
+                  onNodeClick={setSelected}
+                />
+                <div className="legend">
+                  <span className="legend-item">
+                    <span className="swatch sw-circle" /> wallet
+                  </span>
+                  <span className="legend-item">
+                    <span className="swatch sw-diamond" /> pool / program
+                  </span>
+                </div>
+              </>
+            )}
+            {loading && mode === 'explore' && target?.kind === 'transaction' && (
+              <div className="overlay" role="status">
+                <div className="spinner" />
+                <div className="overlay-text">Reading transaction…</div>
+              </div>
+            )}
+            {loading && mode === 'path' && (
+              <div className="overlay">
+                <div className="spinner" />
+                <div className="overlay-text">
+                  {progress?.walletsExplored != null
+                    ? `Exploring ${progress.walletsExplored} wallets · ${progress.nodes || 0} nodes`
+                    : 'Searching for a link…'}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {!display3d && !displayTrace && mode !== 'mint' && !replayMode && (
+            <footer className="statusbar">
+              {mode === 'explore' && flow ? (
+                <span>
+                  {flow.inflows.length} in · {flow.outflows.length} out
+                </span>
+              ) : mode === 'path' && graph ? (
+                <span>
+                  {graph.nodes.length} nodes · {graph.links.length} edges
+                  {pathResult?.found ? ` · path of ${pathResult.hops} hops` : ''}
+                </span>
+              ) : (
+                <span>ready</span>
+              )}
+              {!import.meta.env.PROD && <span className="muted">
+                {effRpc ? hostOf(effRpc) : 'public RPC'}
+                {isPublic ? ' · slow — ⚙ add a key' : ''}
+              </span>}
+              {mode === 'explore' && (
+                <button className="btn ghost" onClick={home} disabled={loading}>
+                  New search
+                </button>
+              )}
+            </footer>
+          )}
+
+          {!spatial && mode === 'path' && (
+            <Inspector
+              node={selected}
+              neighbors={neighbors}
+              onClose={() => setSelected(null)}
+              onCrawlHere={crawlFrom}
+              onPathTo={pathTo}
+              onExpand={expand}
+              rpcUrl={rpcParam}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function buildPathGraph(from, to, result) {
+  if (!result?.found || !result.path) return { nodes: [], links: [] };
+  const nodes = new Map();
+  const links = [];
+  for (let i = 0; i < result.path.length; i++) {
+    const id = result.path[i];
+    if (!nodes.has(id)) {
+      nodes.set(id, {
+        id,
+        depth: i,
+        degree: i === 0 || i === result.path.length - 1 ? 1 : 2,
+      });
+    }
+    if (i > 0) {
+      links.push({ source: result.path[i - 1], target: id, count: 1, sol: 0, token: 0 });
+    }
+  }
+  return { mode: 'path', root: from, nodes: [...nodes.values()].map((n) => withName(n)), links };
+}
+
+function mergeGraph(base, add, clickedId) {
+  const clicked = base.nodes.find((n) => n.id === clickedId);
+  const clickedDepth = clicked ? clicked.depth : 0;
+  const nodes = new Map(base.nodes.map((n) => [n.id, n]));
+  for (const n of add.nodes) {
+    if (n.id === clickedId || nodes.has(n.id)) continue;
+    nodes.set(n.id, { ...n, depth: clickedDepth + 1 });
+  }
+  const links = [...base.links];
+  const have = new Set(base.links.map((l) => canon(l.source, l.target)));
+  for (const l of add.links) {
+    if (have.has(canon(l.source, l.target))) continue;
+    links.push(l);
+  }
+  return { ...base, nodes: [...nodes.values()].map((n) => withName(n)), links };
+}
+
+function rugLabel(value) {
+  return typeof value === 'string' && !/[<>\p{Cc}\p{Bidi_Control}]/u.test(value)
+    ? value.trim().slice(0, 90)
+    : '';
+}
+
+function rugDate(seconds) {
+  const date = new Date(seconds * 1000);
+  return seconds > 0 && Number.isFinite(date.getTime())
+    ? date.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'UTC',
+      })
+    : '';
+}
+
+function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
+  const { mint, creator, signature, platformCreator, indexedDev, mintEvidence, platform } = result;
+  const verified = result.signed === true && !!creator && !!signature;
+  const accounts = mintEvidence?.accounts || [];
+  const source = platform || mintEvidence?.tokenProgram;
+  const [proof, setProof] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
+  const [profile, setProfile] = useState(result.profile || null);
+  const address = useRef(null);
+  const name = rugLabel(result.name);
+  const symbol = rugLabel(result.symbol);
+  const date = rugDate(result.createdAt);
+  const icon =
+    typeof result.icon === 'string' &&
+    /^https:\/\/(?:static\.datapi\.jup\.ag\/token-icons|cdn\.dexscreener\.com\/cms\/images|ipfs\.io\/ipfs)\/[A-Za-z0-9_-]+(?:\.(?:jpg|png|webp))?(?:\?[\w=&-]+)?$/.test(
+      result.icon,
+    )
+      ? result.icon
+      : '';
+  const hints = [...new Set([indexedDev, platformCreator, creator])].filter(
+    (id) =>
+      typeof id === 'string' &&
+      /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) &&
+      !accounts.some(account => account.address === id) &&
+      (!verified || id !== creator),
+  );
+  useEffect(() => {
+    if (!verified) return;
+    const controller = new AbortController();
+    getCreator(creator, controller.signal)
+      .then((info) => {
+        if (!controller.signal.aborted)
+          setProfile(info?.creator || result.profile || { unavailable: true });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setProfile(result.profile || { unavailable: true });
+      });
+    return () => controller.abort();
+  }, [verified, creator, result.profile]);
+
+  async function copyAddress() {
+    try {
+      await navigator.clipboard.writeText(creator);
+      setCopyStatus('Copied to clipboard');
+    } catch {
+      const range = document.createRange();
+      if (!address.current) return;
+      range.selectNodeContents(address.current);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      setCopyStatus('Copy the selected address manually.');
+    }
+  }
+
+  const launches = (profile?.launches || []).filter(
+    (launch) =>
+      launch.creator === creator &&
+      launch.mint !== mint &&
+      /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(launch.mint),
+  );
+  const warnings = Array.isArray(result.warnings)
+    ? result.warnings.filter((s) => typeof s === 'string')
+    : [];
+  return (
+    <article className="rug-report">
+      <header>
+        <span className="rug-token" aria-hidden="true">
+          {(symbol || name || '?').slice(0, 2)}
+          {icon && (
+            <img
+              alt=""
+              src={icon}
+              referrerPolicy="no-referrer"
+              onError={(e) => (e.currentTarget.hidden = true)}
+            />
+          )}
+        </span>
+        <div>
+          <h1>
+            {name || symbol || 'Unknown token'}{' '}
+            {name && symbol && symbol !== name && <small>{symbol}</small>}
+          </h1>
+          <a
+            href={'https://solscan.io/token/' + encodeURIComponent(mint)}
+            target="_blank"
+            rel="noreferrer"
+            title={mint}
+          >
+            {source && source + ' · '}Mint · {short(mint)} ↗
+          </a>
+        </div>
+      </header>
+      <section className={'rug-evidence' + (verified || mintEvidence ? '' : ' pending')}>
+        <h2>
+          {verified
+            ? 'Signed creator wallet'
+            : mintEvidence
+              ? 'Mint creation confirmed'
+              : creator ? 'Creator signature unconfirmed' : 'Launch unconfirmed'}
+        </h2>
+        {verified ? (
+          <>
+            <code ref={address}>{creator}</code>
+            <div className="rug-actions">
+              <button type="button" className="rug-action" onClick={copyAddress}>
+                Copy for blocklist
+              </button>
+              <button type="button" onClick={() => onWallet(creator)}>
+                Explore wallet
+              </button>
+              <button type="button" onClick={() => onTrace(signature)}>
+                Trace launch
+              </button>
+            </div>
+            <div className="rug-note" role="status">
+              {copyStatus || 'Copying an address won’t block it automatically.'}
+            </div>
+            <p>
+              The launch named this wallet as creator and the wallet signed. That role alone does not
+              establish wrongdoing.
+            </p>
+          </>
+        ) : mintEvidence ? (
+          <p>
+            The receipt shows who signed and who held authority at creation.
+            Those roles alone don’t establish who launched the token.
+          </p>
+        ) : null}
+        {signature && (
+          <div className="rug-receipt">
+            <a
+              href={'https://solscan.io/tx/' + encodeURIComponent(signature)}
+              target="_blank"
+              rel="noreferrer"
+              title={signature}
+            >
+              {mintEvidence ? 'Mint creation' : 'Launch transaction'} · {short(signature)}
+              {date && ' · ' + date} ↗
+            </a>
+            {!verified && (
+              <button type="button" onClick={() => onTrace(signature)}>Trace transaction</button>
+            )}
+          </div>
+        )}
+        {accounts.map(({ address: id, roles, signed }) => (
+          <div className="rug-hint" key={id}>
+            <div>
+              <strong>{roles.map(role => <span key={role}>{role}</span>)}</strong>
+              <span className="rug-role">
+                {signed ? 'Signed' : 'Did not sign'}
+                {id === indexedDev && ' · Listed by Jupiter'}
+              </span>
+              <a href={'https://solscan.io/account/' + id} target="_blank" rel="noreferrer" title={id}>
+                {short(id)} ↗
+              </a>
+            </div>
+            <button type="button" aria-label={'Explore ' + roles.join(', ')} onClick={() => onWallet(id)}>
+              Explore
+            </button>
+          </div>
+        ))}
+        {hints.map((id) => (
+          <div className="rug-hint" key={id}>
+            <div>
+              <strong>
+                {id === platformCreator
+                  ? 'Current platform profile'
+                  : id === creator
+                    ? 'Named creator · unsigned'
+                    : 'Possible developer · indexed'}
+              </strong>
+              <a href={'https://solscan.io/account/' + id} target="_blank" rel="noreferrer" title={id}>
+                {short(id)} ↗
+              </a>
+            </div>
+            <button type="button" aria-label={'Explore ' + short(id)} onClick={() => onWallet(id)}>
+              Explore
+            </button>
+          </div>
+        ))}
+        {warnings.map((note, i) => (
+          <p key={i} className="rug-warning">
+            {note}
+          </p>
+        ))}
+        {result.partial && !warnings.length && !mintEvidence && (
+          <p className="rug-warning">Only part of the launch history was available.</p>
+        )}
+        {!verified && !mintEvidence && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (proof.trim()) onVerify(proof.trim());
+            }}
+          >
+            <label htmlFor="rug-proof">Have the original launch transaction?</label>
+            <div className="rug-actions">
+              <input
+                id="rug-proof"
+                placeholder="Paste the transaction signature"
+                value={proof}
+                onChange={(e) => setProof(e.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+                required
+                maxLength={110}
+              />
+              <button className="rug-action" type="submit" disabled={!proof.trim()}>
+                Verify
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+      {verified && <FundingTrace result={result} rpcUrl={rpcUrl} onWallet={onWallet} onTrace={onTrace} />}
+      {verified && (
+        <section className="rug-history">
+          <h2>Other launches {launches.length > 0 && <small>{launches.length}</small>}</h2>
+          <div className="rug-note" role="status">
+            {!profile
+              ? 'Checking launch history…'
+              : profile.unavailable && !launches.length
+                ? 'Launch history unavailable.'
+                : (profile.partial || profile.unavailable ? 'Partial history. ' : '') +
+                  (launches.length
+                    ? 'Indexed matches come from Pump and Jupiter. Only signed entries have a confirmed creator signature.'
+                    : 'No other launches found in the records checked.')}
+          </div>
+          {launches.map((launch) => {
+            const signed = launch.signed === true && !!launch.signature;
+            return (
+              <a
+                className="rug-launch"
+                href={
+                  signed
+                    ? 'https://solscan.io/tx/' + encodeURIComponent(launch.signature)
+                    : 'https://pump.fun/coin/' + launch.mint
+                }
+                key={launch.mint}
+                target="_blank"
+                rel="noreferrer"
+                title={launch.mint}
+              >
+                <span>
+                  {rugLabel(launch.name) || rugLabel(launch.symbol) || short(launch.mint)}
+                  <small>{short(launch.mint)}</small>
+                </span>
+                <time>{rugDate(launch.createdAt)}</time>
+                <span className={signed ? 'signed' : ''}>{signed ? 'Signed' : 'Indexed'} ↗</span>
+              </a>
+            );
+          })}
+        </section>
+      )}
+    </article>
+  );
+}
+
+function fundingTime(seconds) {
+  const date = new Date(seconds * 1000);
+  return seconds > 0 && Number.isFinite(date.getTime())
+    ? date.toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '';
+}
+
+function fundingAmount(lamports) {
+  const digits = String(lamports).padStart(10, '0');
+  const fraction = digits.slice(-9).replace(/0+$/, '');
+  return digits.slice(0, -9) + (fraction ? '.' + fraction : '') + ' SOL';
+}
+
+function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const request = useRef(null);
+  const { mint, signature, creator } = result;
+  useEffect(() => {
+    setReport(null);
+    setError('');
+    setLoading(false);
+    return () => request.current?.abort();
+  }, [mint, signature, creator, rpcUrl]);
+
+  async function trace() {
+    const controller = new AbortController();
+    request.current = controller;
+    setError('');
+    setLoading(true);
+    try {
+      const data = await getFunding(mint, signature, rpcUrl, controller.signal);
+      if (controller.signal.aborted) return;
+      if (data?.creator !== creator) throw new Error('The receipt does not match this creator.');
+      setReport(data);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e.message || 'Could not load funding history.');
+    } finally {
+      if (request.current === controller && !controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  const source = report?.funding;
+  const peers = report?.peers || [];
+  return (
+    <section className="rug-funding" aria-label="Creator funding">
+      <div className="fund-heading">
+        <div>
+          <h2>Creator funding</h2>
+          <div className="rug-note" role="status">
+            {loading ? 'Reading SOL transfers and checking launch signatures…'
+              : !report ? 'Find the earliest direct payment of at least 0.001 SOL and check nearby recipients for signed launches.'
+              : !source ? 'No matching payment found.'
+              : source.service ? 'Known service · recipient matching skipped'
+              : (report.partial ? 'Sampled history · ' : '') +
+                report.checked + ' of ' + report.total + ' other recipients checked · ' +
+                peers.length + (peers.length === 1 ? ' creator found' : ' creators found')}
+          </div>
+        </div>
+        {loading ? (
+          <button type="button" onClick={() => { request.current?.abort(); setLoading(false); }}>
+            Cancel
+          </button>
+        ) : (
+          <button type="button" className="fund-trigger" onClick={trace}>
+            {error ? 'Retry' : report ? 'Refresh' : 'Trace funding'}
+          </button>
+        )}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {source && (
+        <>
+          <div className="fund-root">
+            <span>Earliest funder found · 0.001 SOL minimum</span>
+            <button type="button" title={source.address} onClick={() => onWallet(source.address)}>
+              {source.service && source.service + ' · '}{short(source.address)} →
+            </button>
+            {source.batchSize > 1 && <span>{source.batchSize} recipients in this payment</span>}
+          </div>
+          <ul className="fund-tree">
+            {[{ ...source, address: creator, launch: result }, ...peers].map((payment, i) => {
+              const { address, launch } = payment;
+              const token = rugLabel(launch.symbol) || rugLabel(launch.name) || short(launch.mint);
+              return (
+                <li key={address}>
+                  <div className="fund-recipient">
+                    <span>{i === 0 ? 'This creator' : 'Other creator'}</span>
+                    <button type="button" title={address} onClick={() => onWallet(address)}>
+                      {short(address)} →
+                    </button>
+                    <code>{fundingAmount(payment.lamports)}</code>
+                  </div>
+                  <div className="fund-receipts">
+                    <a href={'https://solscan.io/tx/' + payment.signature} target="_blank"
+                      rel="noreferrer" title={payment.signature}>
+                      Payment ↗ <time>{fundingTime(payment.blockTime)}</time>
+                    </a>
+                    <button type="button" onClick={() => onTrace(payment.signature)}>Trace transfer</button>
+                  </div>
+                  {i > 0 && (
+                    <div className="fund-receipts">
+                      <a href={'https://solscan.io/tx/' + launch.signature} target="_blank"
+                        rel="noreferrer" title={launch.signature}>
+                        Signed launch ↗ <time>{fundingTime(launch.createdAt)}</time>
+                      </a>
+                      <a href={'?mint=' + encodeURIComponent(launch.mint)} target="_blank"
+                        rel="noreferrer" title={launch.mint}>
+                        Inspect {token} ↗
+                      </a>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {!source.service && (
+            <p>Shared funding alone doesn’t establish shared ownership. Exchanges and payout services can fund unrelated wallets.</p>
+          )}
+        </>
+      )}
+      {report?.warnings?.map(note => <p className="fund-warning" key={note}>{note}</p>)}
+    </section>
+  );
+}
