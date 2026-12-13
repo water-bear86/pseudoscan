@@ -1132,7 +1132,7 @@ body {
 .rug-launch .signed { color:var(--mint); }
 .rug-history .rug-launch:hover { background:#1532404f; text-decoration:none; }
 @media(max-width:559px) {
-  .rug-view { padding:68px 15px 40px; }
+  .rug-view { top:48px; padding:20px 15px 40px; }
   .rug-report header { margin-bottom:18px; gap:12px; }
   .rug-token { width:46px; }
   .rug-actions button { flex:1; padding-inline:7px; min-height:44px; font-size:15px; }
@@ -1337,6 +1337,9 @@ body {
 .rug-funding .fund-trigger { color:var(--mint); background:#0f2e29; border-color:#2d6a5c; }
 .rug-funding p { margin-top:10px; color:#b0cbc4; font-size:14px; }
 .rug-funding .fund-warning, .rug-funding [role=alert] { color:#ffca85; }
+.fund-limits { margin-top:14px; color:#a6c7be; }
+.fund-limits summary { cursor:pointer; width:fit-content; color:var(--mint); }
+.fund-limits ul { margin:8px 0 0; padding-left:18px; font-size:14px; line-height:1.55; }
 .fund-root { margin-top:18px; padding-left:26px; position:relative; color:var(--mint); }
 .fund-root::before, .fund-tree li::before {
   content:'';

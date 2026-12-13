@@ -127,8 +127,7 @@ async function handleLookup(body, res, path, cached) {
     const key = !rpcUrl && (funding || launch) && [path, mint, signature].join(':');
     if (funding)
       return await cached(res, key, 300_000, () => traceFunding(mint, signature, rpcUrl),
-        data => data.funding && (data.funding.service || data.checked === Math.min(8, data.total)) &&
-          !data.warnings.some(w => /unavailable|timed out/.test(w)));
+        data => data.funding && !data.interrupted);
     if (launch)
       return await cached(res, key, 60_000, () => lookupLaunch(mint, rpcUrl, signature || undefined),
         data => !!data.signature);

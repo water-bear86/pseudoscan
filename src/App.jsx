@@ -1207,6 +1207,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
 
   const source = report?.funding;
   const peers = report?.peers || [];
+  const limits = report?.limits || [];
   return (
     <section className="rug-funding" aria-label="Creator funding">
       <div className="fund-heading">
@@ -1214,7 +1215,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
           <h2>Creator funding</h2>
           <div className="rug-note" role="status">
             {loading ? 'Reading SOL transfers and checking launch signatures…'
-              : !report ? 'Find the earliest direct payment of at least 0.001 SOL and check nearby recipients for signed launches.'
+              : !report ? 'Find who sent SOL before launch and check up to 8 other recipients for signed launches.'
               : !source ? 'No matching payment found.'
               : source.service ? 'Known service · recipient matching skipped'
               : (report.partial ? 'Sampled history · ' : '') +
@@ -1236,7 +1237,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
       {source && (
         <>
           <div className="fund-root">
-            <span>Earliest funder found · 0.001 SOL minimum</span>
+            <span>Earliest funder found · ≥ 0.001 SOL</span>
             <button type="button" title={source.address} onClick={() => onWallet(source.address)}>
               {source.service && source.service + ' · '}{short(source.address)} →
             </button>
@@ -1283,7 +1284,14 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
           )}
         </>
       )}
-      {report?.warnings?.map(note => <p className="fund-warning" key={note}>{note}</p>)}
+      {report?.warnings?.map(note =>
+        <p className="fund-warning" key={note}>{note}</p>)}
+      {limits.length > 0 && (
+        <details className="fund-limits">
+          <summary>What was checked</summary>
+          <ul>{limits.map(note => <li key={note}>{note}</li>)}</ul>
+        </details>
+      )}
     </section>
   );
 }

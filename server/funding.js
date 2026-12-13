@@ -81,18 +81,23 @@ export async function traceFunding(mint, signature, rpcUrl) {
     throw new FundingError(422, 'This receipt does not verify a signed launch for the requested mint.');
   const { creator } = launch;
   const warnings = new Set();
-  const report = { creator, funding: null, peers: [], checked: 0, total: 0 };
-  const finish = () => ({ ...report, partial: warnings.size > 0, warnings: [...warnings] });
+  const limits = new Set();
+  const report = { creator, funding: null, peers: [], checked: 0, total: 0, interrupted: false };
+  const finish = () => ({
+    ...report, partial: warnings.size + limits.size > 0, warnings: [...warnings], limits: [...limits],
+  });
 
   const transfers = async (address, direction, slot, sortOrder) => {
     const page = await read('getTransfersByAddress', [address, {
       direction, mint: NATIVE_SOL, solMode: 'separate', topLevelInstruction: true,
       limit: PAGE, sortOrder, commitment: 'finalized', filters: { slot },
     }]);
-    if (direction === 'out' && (page?.paginationToken || page?.data?.length >= PAGE))
-      warnings.add('Outgoing history is sampled around the funding payment.');
+    if (page?.paginationToken || page?.data?.length >= PAGE)
+      limits.add(direction === 'out'
+        ? `Checked up to ${PAGE} outgoing transfers on each side of the payment.`
+        : `Checked the first ${PAGE} incoming transfers before launch.`);
     if (page?.data?.some?.(r => Number(r?.amount) < MIN_LAMPORTS))
-      warnings.add('Transfers below 0.001 SOL were excluded.');
+      limits.add('Transfers below 0.001 SOL were excluded.');
     return transferRows(page, address, direction);
   };
 
@@ -127,6 +132,7 @@ export async function traceFunding(mint, signature, rpcUrl) {
   const nearby = new Map();
   for (const page of pages) {
     if (page.status === 'rejected') {
+      report.interrupted = true;
       warnings.add('Some outgoing transfers were unavailable.');
       continue;
     }
@@ -144,7 +150,7 @@ export async function traceFunding(mint, signature, rpcUrl) {
     distance(a) - distance(b));
   if (rows.filter(row => distance(row) <= 1500).length >= 15)
     warnings.add('Many wallets received SOL in a short time. This may be a payout service.');
-  if (rows.length > MAX_PEERS) warnings.add('Only the closest sampled recipients were checked.');
+  if (rows.length > MAX_PEERS) limits.add('Checked the same payment first, then the closest transfers in time.');
 
   // One oldest-first history request verifies both sides of each candidate.
   const check = async row => {
@@ -157,6 +163,7 @@ export async function traceFunding(mint, signature, rpcUrl) {
     const history = page.data.slice(0, HISTORY);
     const transfer = payment(history.find(t => t?.transaction?.signatures?.[0] === row.signature), row);
     if (!transfer) {
+      report.interrupted = true;
       warnings.add('Some recipient payments could not be verified.');
       return;
     }
@@ -170,17 +177,20 @@ export async function traceFunding(mint, signature, rpcUrl) {
       return { address, ...transfer, launch: { mint: other.mint, name, symbol, signature, createdAt, platform } };
     }
     if (page.paginationToken || history.length >= HISTORY)
-      warnings.add(`Some recipient histories extend beyond the first ${HISTORY} transactions checked.`);
+      limits.add(`Checked up to ${HISTORY} successful transactions per recipient starting at the payment slot.`);
   };
   for (let i = 0; i < Math.min(MAX_PEERS, rows.length); i += 2) {
     if (signal.aborted) {
+      report.interrupted = true;
       warnings.add('The search timed out before all recipients were checked.');
       break;
     }
     const pair = await Promise.allSettled(rows.slice(i, i + 2).map(check));
     for (const result of pair) {
-      if (result.status === 'rejected') warnings.add('Some recipient histories were unavailable.');
-      else if (result.value) report.peers.push(result.value);
+      if (result.status === 'rejected') {
+        report.interrupted = true;
+        warnings.add('Some recipient histories were unavailable.');
+      } else if (result.value) report.peers.push(result.value);
     }
   }
   return finish();
