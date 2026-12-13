@@ -594,6 +594,25 @@ test('token display is lossless for tiny amounts and balances larger than safe J
 });
 
 import { flightPose, LANDING_DURATION } from '../src/flight/scene.js';
+import { wordmark } from '../src/flight/wordmark.js';
+
+test('landing clusters spell PSEUDO from left to right in the final camera view', () => {
+  // With jitter centered, the camera sees horizontal -Z and vertical Y.
+  const { hubs } = wordmark(() => 0.5, '#60f8eb', '#ffbc6e');
+  const anchors = new Set(hubs.map(({ p }) => [Math.round(-p.z), Math.round(p.y)].join(',')));
+  function check(slot, x, y, feature) {
+    const center = (slot - 2.5) * 194;
+    assert.ok(anchors.has([center + x, y].join(',')), feature);
+  }
+  check(0, -57, -87, 'P stem');
+  check(1, 56, 63, 'S upper tip');
+  check(2, 40, 2, 'E middle bar');
+  check(3, -62, 87, 'U left tip');
+  check(3, 62, 87, 'U right tip');
+  check(4, -58, 88, 'D upper corner');
+  check(5, 0, 90, 'O crown');
+});
+
 const landingAspects = [390 / 844, 1460 / 900, 2.5];
 
 test('landing flies straight down the center and passes the far end before settling', () => {

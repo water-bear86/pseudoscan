@@ -4,30 +4,30 @@ import { Color, Path, QuadraticBezierCurve3, Vector3 } from 'three';
 // or letter is drawn. Each of the six neighborhoods has its own loose axis.
 function letters() {
   const start = (x, y) => new Path().moveTo(x, y);
-  return [
-    [
+  return {
+    P: [
       start(-57, -87).lineTo(-57, 88),
       start(-57, 88).lineTo(5, 88).bezierCurveTo(87, 88, 87, -14, 5, -14).lineTo(-57, -14),
     ],
-    [
+    S: [
       start(56, 63)
         .bezierCurveTo(19, 110, -58, 91, -58, 44)
         .bezierCurveTo(-58, -10, 60, 16, 60, -43)
         .bezierCurveTo(60, -98, -28, -107, -61, -61),
     ],
-    [start(-62, 87).lineTo(-62, -30).bezierCurveTo(-62, -109, 62, -109, 62, -30).lineTo(62, 87)],
-    [
+    U: [start(-62, 87).lineTo(-62, -30).bezierCurveTo(-62, -109, 62, -109, 62, -30).lineTo(62, 87)],
+    E: [
       start(-55, -88).lineTo(-55, 88),
       start(-55, 88).lineTo(57, 88),
       start(-55, 2).lineTo(40, 2),
       start(-55, -88).lineTo(57, -88),
     ],
-    [
+    D: [
       start(-58, -88).lineTo(-58, 88),
       start(-58, 88).lineTo(-11, 88).bezierCurveTo(91, 88, 91, -88, -11, -88).lineTo(-58, -88),
     ],
-    [start(0, 90).bezierCurveTo(93, 90, 93, -90, 0, -90).bezierCurveTo(-93, -90, -93, 90, 0, 90)],
-  ];
+    O: [start(0, 90).bezierCurveTo(93, 90, 93, -90, 0, -90).bezierCurveTo(-93, -90, -93, 90, 0, 90)],
+  };
 }
 
 // The lens follows -Z and looks along -X at rest. Scatter the junctions in
@@ -38,7 +38,9 @@ export function wordmark(rand, cyan, gold) {
     hubs = [];
   const signed = () => 2 * rand() - 1;
   const tint = () => new Color(rand() < 0.58 ? cyan : gold);
-  letters().forEach((paths, index) => {
+  // Preserve seeded scatter by generating the clusters in their original order.
+  Object.entries(letters()).forEach(([glyph, paths]) => {
+    const index = 'PSEUDO'.indexOf(glyph);
     const center = (index - 2.5) * 194 + signed() * 10;
     const lift = signed() * 20,
       lean = signed() * 0.16;
