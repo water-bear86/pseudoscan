@@ -248,16 +248,16 @@
   background: transparent;
   cursor: pointer;
 }
-.map-dock input::-webkit-slider-runnable-track {
+:is(.map-dock, .map-spread) input::-webkit-slider-runnable-track {
   height: 3px;
   background: linear-gradient(90deg, var(--aqua) var(--played), #34465c var(--played));
   border-radius: 3px;
 }
-.map-dock input::-moz-range-track {
+:is(.map-dock, .map-spread) input::-moz-range-track {
   height: 3px;
   background: #34465c;
 }
-.map-dock input::-webkit-slider-thumb {
+:is(.map-dock, .map-spread) input::-webkit-slider-thumb {
   appearance: none;
   width: 11px;
   height: 11px;
@@ -392,6 +392,13 @@
   }
 }
 @media (max-width: 559px) {
+  .landing .ps-search:has(> input) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .landing .ps-search:has(> input) label {
+    border-bottom: 1px solid #284051;
+  }
   .map-id {
     top: 65px;
   }
@@ -656,7 +663,8 @@
   flex-wrap: wrap;
   max-width: min(68vw, 400px);
 }
-.map-dev-options button {
+.map-dev-options button,
+.map-spread {
   border: 1px solid #2d4555;
   background: #0d1c29d9;
   color: #bed2e6;
@@ -665,6 +673,33 @@
   font: 15px/16px var(--ui);
   gap: 6px;
 }
+.map-spread {
+  display:inline-flex;
+  align-items:center;
+  padding-block:0;
+  pointer-events:auto;
+}
+.map-spread svg {
+  color:var(--aqua);
+}
+.map-spread input {
+  --played:var(--level);
+  appearance:none;
+  width:clamp(68px, 7vw, 102px);
+  height:28px;
+  margin:0 0 0 3px;
+  background:none;
+  cursor:ew-resize;
+  accent-color:var(--aqua);
+}
+.map-spread:focus-within {
+  border-color:var(--aqua);
+}
+.map-spread input::-moz-range-progress {
+  height:3px;
+  background:var(--aqua);
+}
+.map-dev-options button:disabled { opacity:0.6; }
 .map-dev-options button:hover,
 .map-dev-options button[aria-pressed='true'] {
   border-color: #397c73;
@@ -910,6 +945,12 @@
     font-size: 13px;
     padding: 5px 7px;
   }
+  .map-spread {
+    padding-inline:7px;
+    font-size:13px;
+    gap:4px;
+  }
+  .map-spread input { height:26px; }
   .map-creator .map-row:first-child {
     position: sticky;
     top: -15px;

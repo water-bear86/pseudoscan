@@ -1,6 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { combine, makeGraph, tourRoute, developerTransfers } from '../src/flight/graph.js';
+import { collapseFlow, combine, makeGraph, reachableBranches, tourRoute, developerTransfers } from '../src/flight/graph.js';
+
+test('collapse detaches cycles, keeps named seed neighbors and can reopen without duplicate edges', () => {
+  const scan = (address, ...ids) => ({
+    address, inflows: [], outflows: ids.map(id => ({ address: id, outCount: 1, name: id + '.sol' })),
+  });
+  const root = scan('r', 'a', 'b');
+  const rows = [scan('a', 'c'), scan('b', 'e'), scan('c', 'd'), scan('d', 'c')];
+  const kept = collapseFlow(root, rows, 'a');
+  assert.deepEqual(kept, [rows[1]]);
+  const merge = branches => combine([root, ...branches].map(flow => makeGraph({ center: flow.address, flow })));
+  const folded = merge(kept);
+  assert.deepEqual(folded.nodes.map(n => n.id), ['r', 'a', 'b', 'e']);
+  assert.equal(folded.nodes.find(n => n.id === 'a').degree, 1);
+  const reopened = merge([...kept, rows[0]]);
+  assert.deepEqual(reopened.nodes.map(n => n.id), ['r', 'a', 'b', 'e', 'c']);
+  assert.equal(reopened.links.length, 4);
+});
+
+test('a shared inflow branch survives collapse even if its second parent was opened later', () => {
+  const scan = (address, ...ids) => ({
+    address, outflows: [], inflows: ids.map(id => ({ address: id, inCount: 1 })),
+  });
+  const root = scan('r', 'a', 'b');
+  const branches = [scan('a', 'c'), scan('c', 'd'), scan('b', 'c')];
+  const kept = collapseFlow(root, branches, 'a');
+  assert.deepEqual(kept, [branches[2], branches[1]]);
+  const model = combine([root, ...kept].map(flow => makeGraph({ center: flow.address, flow })));
+  assert.equal(model.nodes.find(n => n.id === 'c').parent, 'b');
+  assert.equal(model.nodes.find(n => n.id === 'd').layer, -3);
+  assert.equal(model.links.some(l => l.source === 'c' && l.target === 'a'), false);
+  assert.equal(collapseFlow(root, kept, 'b').length, 0);
+});
+
+test('a link search retains every original path stop when folding attached scans', () => {
+  const rows = [
+    { address: 'a', ids: ['b', 'orphan'] }, { address: 'orphan', ids: ['a'] },
+    { address: 'b', ids: ['c'] }, { address: 'c', ids: ['b', 'a'] },
+  ];
+  const kept = reachableBranches(['a', 'b', 'c'], rows, 'a', row => row.ids);
+  assert.deepEqual(kept, rows.slice(2));
+});
 
 test('two-way neighbors retain both directions and repeated transfers without double listing', () => {
   const tx = { sig: 'same', blockTime: 42, amount: 42, kind: 'sol', mint: null, dir: 'in' };
@@ -227,6 +268,45 @@ test('adding sibling layers cannot move existing accounts, including two-way lin
   const route = routeIds(expanded);
   for (let i = 1; i < route.length; i++) {
     assert.ok(expanded.links.some((e) => e.source === route[i - 1] && e.target === route[i]));
+  }
+});
+
+test('spread keeps transfer directions and the origin fixed, separating adjacent branches in depth', () => {
+  const scan = (center, ...ids) => makeGraph({
+    center, flow: { inflows: [], outflows: ids.map(address => ({ address, outCount: 1 })) },
+  });
+  const model = combine([scan('home', 'a', 'b'), scan('a', 'm', 'n'), scan('b', 'p', 'q')]);
+  const flat = layout(model, 0);
+  const full = layout(model, 1);
+  assert.deepEqual(full.get('home').toArray(), [0, 0, 0]);
+  for (const [id, p] of flat) {
+    assert.equal(Math.abs(p.z), 0);
+    assert.equal(p.x, full.get(id).x);
+  }
+  const yExtent = positions => Math.max(...Array.from(positions.values(), p => Math.abs(p.y)));
+  assert.ok(yExtent(full) > yExtent(flat));
+  assert.ok(Math.abs(full.get('m').z - full.get('n').z) <= 42);
+  assert.ok(Math.abs(full.get('p').z - full.get('q').z) <= 42);
+  assert.ok(Math.abs(full.get('m').z - full.get('p').z) > 42);
+  assert.deepEqual(full, layout(model, 1));
+});
+
+test('adjusting spread holds the camera still in manual and overview on desktop and mobile', () => {
+  for (const aspect of [0.45, 1.6, 2.3]) {
+    for (const wide of [false, true]) {
+      const camera = new PerspectiveCamera(46, aspect, 0.6, 25000);
+      const rig = createCameraRig(camera);
+      const frame = { dt: 1 / 60, pan: 0, elevation: 0, dragging: false, reduced: false,
+        wide, min: -1, max: 1, route: [], tour: null };
+      rig.update({ ...frame, graphScale: { y: 0.48, z: 0 } });
+      const still = camera.matrixWorld.clone();
+      rig.update({ ...frame, graphScale: { y: 1, z: 1 } });
+      assert.ok(camera.matrixWorld.equals(still));
+      for (const id of [-1, 1]) {
+        const pos = new Vector3(id * (STEP + 50), id * 144, 116).project(camera);
+        assert.ok(Math.abs(pos.x) < 1 && Math.abs(pos.y) < 1);
+      }
+    }
   }
 });
 

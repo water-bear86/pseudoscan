@@ -3,7 +3,7 @@ import { getTrace, getNeighborsOf, getNames, getCreator } from './api.js';
 import { profileGraph, brandImage, withLabels, lookupNames, flowIds } from './flight/labels.js';
 import { short } from './util.js';
 import { KNOWN_MINT } from '../server/transfers.js';
-import { makeGraph, traceGraph, unitString, combine, developerTransfers } from './flight/graph.js';
+import { makeGraph, traceGraph, unitString, combine, collapseFlow, developerTransfers } from './flight/graph.js';
 import { createScene, routeIds, createLandingFlight, drawLandingStill } from './flight/scene.js';
 import './flight/flight.css';
 
@@ -25,6 +25,8 @@ const paths = {
   clock: 'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 7v5l4 2',
   route: 'M4 5h11a4 4 0 0 1 0 8H9a3 3 0 0 0 0 6h11m-3-3 3 3-3 3',
   expand: 'M4 12h16M12 4v16',
+  spread: 'm2 7 10-5 10 5-10 5Z M2 12l10 5 10-5 M2 17l10 5 10-5',
+  fold: 'M3 3l7 7M4 10h6V4m11 17-7-7m0 6v-6h6',
   reset: 'M4 10a8 8 0 1 1 1 7M4 4v6h6',
 };
 function Icon({ name, size = 18 }) {
@@ -300,6 +302,8 @@ function WalletView({
   onFallback,
   rpcUrl,
   onExpandPath,
+  onCollapsePath,
+  openedPath,
   loading,
 }) {
   const el = useRef(null),
@@ -322,7 +326,7 @@ function WalletView({
   const [started, setStarted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [speed, setSpeed] = useState(1);
-  const [opened, setOpened] = useState([]);
+  const [spread, setSpread] = useState(0.4);
   const [choice, setChoice] = useState('');
   const [showList, setShowList] = useState(false);
   const [side, setSide] = useState(0);
@@ -358,8 +362,8 @@ function WalletView({
   const checking = checks.filter((id) => !status[id] || status[id] === 'checking').length;
   const incomplete = checks.some((id) => ['limited', 'offline'].includes(status[id]));
   const expanded = useMemo(
-    () => new Set(graph ? opened : [center, ...branches.map((b) => b.address)]),
-    [graph, center, branches, opened],
+    () => new Set(graph ? openedPath : [center, ...branches.map((b) => b.address)]),
+    [graph, center, branches, openedPath],
   );
   const route = useMemo(() => routeIds(model), [model]);
   const selected = model.nodes.find((n) => n.id === picked);
@@ -429,8 +433,7 @@ function WalletView({
     const token = epoch.current;
     try {
       if (graph) {
-        const ok = await onExpandPath(id);
-        if (ok && epoch.current === token) setOpened((ids) => [...ids, id]);
+        await onExpandPath(id);
         return;
       }
       const row = withLabels(await getNeighborsOf(id, rpcUrl));
@@ -452,6 +455,18 @@ function WalletView({
     }
   }
 
+  function collapse(id) {
+    if (busy.current || loading) return;
+    manual();
+    setNote('');
+    setShowList(false);
+    if (graph) onCollapsePath(id);
+    else setBranches(rows => id == null ? [] : collapseFlow(flow, rows, id));
+    if (id == null) {
+      pick(null);
+      scene.current?.home();
+    }
+  }
   function select(id) {
     setCopied(false);
     pick(id);
@@ -521,8 +536,8 @@ function WalletView({
     };
   }, []);
   useEffect(() => {
-    scene.current?.build(model, expanded);
-  }, [model, expanded]);
+    scene.current?.build(model, expanded, spread);
+  }, [model, expanded, spread]);
   useEffect(() => {
     scene.current?.set({
       wide,
@@ -576,6 +591,9 @@ function WalletView({
     setShowList(true);
   };
   const active = selected || root;
+  const origin = !graph && active?.id === center;
+  const canFold = !origin && expanded.has(active?.id);
+  const openCount = graph ? expanded.size : branches.length;
   const transfers = useMemo(
     () => (selected?.creator?.label ? developerTransfers(model, selected.id) : []),
     [model, selected],
@@ -642,6 +660,30 @@ function WalletView({
             <Icon name="dev" size={15} />
             Devs only
           </button>
+          <label className="map-spread" title="Separate branches in depth. Orbit to view them from the side.">
+            <Icon name="spread" size={16} />
+            Spread
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={Math.round(spread * 100)}
+              aria-label="Branch spread"
+              aria-valuetext={Math.round(spread * 100) + '%'}
+              style={{ '--level': spread * 100 + '%' }}
+              onChange={e => {
+                if (started) manual();
+                setSpread(Number(e.target.value) / 100);
+              }}
+            />
+          </label>
+          {openCount > 0 && (
+            <button type="button" disabled={!!pending || loading} onClick={() => collapse(null)}>
+              <Icon name="fold" size={14} />
+              Collapse all
+            </button>
+          )}
           {devs && !checking && incomplete && (
             <button type="button" onClick={retryChecks}>
               Retry checks
@@ -796,6 +838,22 @@ function WalletView({
               Explorer ↗
             </a>
           </div>
+          <button
+            className="map-expand"
+            disabled={!!pending || origin || loading}
+            onClick={() => {
+              if (canFold) collapse(active.id);
+              else {
+                manual();
+                expand(active.id);
+              }
+            }}
+          >
+            {!origin && pending !== active.id && <Icon name={canFold ? 'minus' : 'plus'} size={16} />}
+            {pending === active.id
+              ? 'Expanding…'
+              : origin ? 'Origin wallet' : canFold ? 'Collapse branch' : 'Expand branches'}
+          </button>
           {active.source && !active.creator && (
             <div className="map-row">
               <small>
@@ -885,22 +943,6 @@ function WalletView({
               </a>
             </div>
           )}
-          <button
-            className="map-expand"
-            disabled={!!pending || expanded.has(active.id) || loading}
-            onClick={() => {
-              manual();
-              expand(active.id);
-            }}
-          >
-            {pending === active.id
-              ? 'Expanding…'
-              : expanded.has(active.id)
-                ? active.id === root.id
-                  ? 'Origin wallet'
-                  : 'Expanded'
-                : 'Expand branches'}
-          </button>
           <div className="map-list">
             {branchEdges.map((l) => {
               const id = l.source === active.id ? l.target : l.source;

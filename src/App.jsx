@@ -14,9 +14,10 @@ import {
   resolveName,
   getNeighborsOf,
 } from './api.js';
-import { short, canon } from './util.js';
+import { short, canon, idOf } from './util.js';
 
 import { withLabels, lookupNames, flowIds, withName } from './flight/labels.js';
+import { reachableBranches } from './flight/graph.js';
 
 const ReplayView = lazy(() => import('./ReplayView.jsx'));
 const FlightView = lazy(() => import('./FlightView.jsx'));
@@ -45,10 +46,14 @@ export default function App() {
   const inputValue = replayMode ? replayQuery : mode === 'mint' ? mintQuery : addr;
   const target = searchTarget(inputValue, replayMode ? 'mint' : mode);
   const [addrB, setAddrB] = useState('');
-  const [depth, setDepth] = useState(1);
   const [graph, setGraph] = useState(null);
   const [pathResult, setPathResult] = useState(null);
-  const [selected, setSelected] = useState(null);
+  const [pathScans, setPathScans] = useState([]);
+  const openedPath = useMemo(() => pathScans.map((scan) => scan.address), [pathScans]);
+  const [expandingPath, setExpandingPath] = useState(null);
+  const pathRequest = useRef(null);
+  const [selectedId, setSelected] = useState(null);
+  const selected = selectedId && graph?.nodes.find((n) => n.id === selectedId);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
@@ -96,6 +101,11 @@ export default function App() {
   }, [landing, showSettings]);
 
   const rpcParam = import.meta.env.PROD ? undefined : rpcUrl.trim() || undefined;
+  // A view switch keeps the same search. Leaving it invalidates any outstanding crawl.
+  useEffect(() => {
+    setExpandingPath(null);
+    return () => { pathRequest.current = null; };
+  }, [mode, rpcParam, pathResult]);
   const effRpc = rpcParam || defaultRpc;
   const isPublic = !effRpc || effRpc.includes('api.mainnet-beta.solana.com');
   const updateRpc = (url) => {
@@ -136,10 +146,20 @@ export default function App() {
       .sort((a, b) => b.count - a.count);
   }, [selected, graph]);
 
+  function clearPath() {
+    ++pathVersion.current;
+    pathRequest.current = null;
+    setExpandingPath(null);
+    setPathScans([]);
+    setPathResult(null);
+    setGraph(null);
+    setSelected(null);
+  }
+
   function home() {
     if (loading) return;
     ++version.current;
-    ++pathVersion.current;
+    clearPath();
     setMode('explore');
     setAddr('');
     setAddrB('');
@@ -150,12 +170,9 @@ export default function App() {
     setLaunchResult(null);
     setTrace(null);
     setFlow(null);
-    setGraph(null);
     setBranches([]);
     setProfiles({});
     setHistory([]);
-    setPathResult(null);
-    setSelected(null);
     setError(null);
     setShowSettings(false);
     setCenter('');
@@ -167,8 +184,7 @@ export default function App() {
     const id = ++version.current;
     setLoading(true);
     setError(null);
-    setSelected(null);
-    setPathResult(null);
+    clearPath();
     try {
       const n = await getNeighborsOf(address, rpcParam);
       if (id !== version.current) return null;
@@ -315,8 +331,7 @@ export default function App() {
       return setError('Check the Solana address, transaction ID or .sol name.');
 
     setError(null);
-    setPathResult(null);
-    setSelected(null);
+    clearPath();
 
     try {
       if (mode === 'explore') {
@@ -329,7 +344,6 @@ export default function App() {
         const name = await loadFlow(r);
         setHistory([{ address: r, name }]);
       } else {
-        pathVersion.current++;
         setLoading(true);
         setProgress(null);
         if (isName(a)) {
@@ -344,11 +358,11 @@ export default function App() {
         }
         const r = await runJob(
           '/api/path',
-          { from: a, to: b, maxDepth: depth, rpcUrl: rpcParam },
+          { from: a, to: b, maxDepth: 1, rpcUrl: rpcParam },
           setProgress,
         );
         setPathResult(r);
-        const g = buildPathGraph(a, b, r);
+        const g = buildPathGraph(r);
         setGraph(g);
         enrich(g);
       }
@@ -368,13 +382,14 @@ export default function App() {
         getNames,
         () => id === pathVersion.current,
       );
-      if (id !== pathVersion.current) return;
+      if (id !== pathVersion.current || !Object.keys(names).length) return;
       // Names can arrive after a later branch. Merge into the live model.
       setGraph(
         (current) =>
           current && {
             ...current,
             nodes: current.nodes.map((n) => withName(n, names)),
+            links: current.links.map((l) => ({ ...l, source: idOf(l.source), target: idOf(l.target) })),
           },
       );
     } catch {
@@ -385,25 +400,48 @@ export default function App() {
   const crawlFrom = (id) => {
     setAddr(id);
     setMode('explore');
-    setPathResult(null);
     loadFlow(id).then((name) => setHistory([{ address: id, name }]));
   };
 
   const expand = async (id) => {
-    if (!graph) return false;
-    const request = pathVersion.current;
+    if (loading || pathRequest.current || openedPath.includes(id) ||
+        !graph?.nodes.some((n) => n.id === id)) return false;
+    const request = { id };
+    pathRequest.current = request;
+    setExpandingPath(id);
     setError(null);
     try {
       const add = await runJob('/api/crawl', { address: id, depth: 1, rpcUrl: rpcParam });
-      if (request !== pathVersion.current) return false;
-      const merged = mergeGraph(graph, add, id);
-      setGraph(merged);
-      enrich(merged, request);
+      if (pathRequest.current !== request) return false;
+      if (!add.links.length) throw new Error('No transfers found for this account.');
+      const scans = [...pathScans, { ...add, address: id }];
+      setPathScans(scans);
+      setGraph((current) => buildPathGraph(pathResult, scans, current));
+      const known = new Set(graph.nodes.map((n) => n.id));
+      enrich({ nodes: add.nodes.filter((n) => !known.has(n.id)) });
       return true;
     } catch (e) {
-      setError(e.message);
+      if (pathRequest.current === request) setError(e.message);
       return false;
+    } finally {
+      if (pathRequest.current === request) {
+        pathRequest.current = null;
+        setExpandingPath(null);
+      }
     }
+  };
+
+  const collapsePath = (id) => {
+    if (loading || pathRequest.current || !pathScans.length ||
+        (id != null && !openedPath.includes(id))) return false;
+    const scans = id == null ? [] : reachableBranches(
+      pathResult.path, pathScans, id, (scan) => scan.nodes.map((n) => n.id),
+    );
+    setPathScans(scans);
+    setGraph((current) => buildPathGraph(pathResult, scans, current));
+    if (id == null) setSelected(null);
+    setError(null);
+    return true;
   };
 
   const pathTo = (id) => {
@@ -535,26 +573,13 @@ export default function App() {
               />
             </label>
             {mode === 'path' && (
-              <>
-                <input
-                  aria-label="Destination address"
-                  value={addrB}
-                  onChange={(e) => setAddrB(e.target.value)}
-                  placeholder="To wallet"
-                  spellCheck="false"
-                />
-                <select
-                  aria-label="Search depth"
-                  value={depth}
-                  onChange={(e) => setDepth(Number(e.target.value))}
-                >
-                  {[1, 2, 3].map((d) => (
-                    <option key={d} value={d}>
-                      Depth {d}
-                    </option>
-                  ))}
-                </select>
-              </>
+              <input
+                aria-label="Destination address"
+                value={addrB}
+                onChange={(e) => setAddrB(e.target.value)}
+                placeholder="To wallet"
+                spellCheck="false"
+              />
             )}
             <button className="ps-scan" disabled={loading}>
               {loading
@@ -675,12 +700,16 @@ export default function App() {
                     {i < pathResult.path.length - 1 && <span className="path-arrow">↔</span>}
                   </span>
                 ))}
+                {openedPath.length > 0 && (
+                  <button className="btn ghost" disabled={!!expandingPath}
+                    onClick={() => collapsePath(null)}>Collapse all</button>
+                )}
               </div>
             </div>
           )}
           {mode === 'path' && pathResult && !pathResult.found && (
             <div className="path-banner none">
-              No link found within depth {depth}
+              No direct link or shared neighbor found in the transfers checked
               {pathResult.reason === 'budget' ? ' (search budget reached)' : ''} — tried{' '}
               {pathResult.explored} wallets.
             </div>
@@ -756,8 +785,10 @@ export default function App() {
                   setProfiles={setProfiles}
                   rpcUrl={rpcParam}
                   onFallback={fallback}
+                  openedPath={openedPath}
                   onExpandPath={expand}
-                  loading={loading}
+                  onCollapsePath={collapsePath}
+                  loading={loading || (mode === 'path' && !!expandingPath)}
                 />
               </Suspense>
             ) : mode === 'explore' ? (
@@ -776,7 +807,7 @@ export default function App() {
                   root={root}
                   pathNodes={pathNodes}
                   pathLinks={pathLinks}
-                  onNodeClick={setSelected}
+                  onNodeClick={(node) => setSelected(node.id)}
                 />
                 <div className="legend">
                   <span className="legend-item">
@@ -840,6 +871,9 @@ export default function App() {
               onCrawlHere={crawlFrom}
               onPathTo={pathTo}
               onExpand={expand}
+              onCollapse={collapsePath}
+              expanded={openedPath.includes(selectedId)}
+              expanding={expandingPath}
               rpcUrl={rpcParam}
             />
           )}
@@ -849,41 +883,37 @@ export default function App() {
   );
 }
 
-function buildPathGraph(from, to, result) {
+// Keep scans pristine. ForceGraph2D mutates the rendered links and node coordinates.
+function buildPathGraph(result, scans = [], previous) {
   if (!result?.found || !result.path) return { nodes: [], links: [] };
+  const known = new Map(previous?.nodes.map((n) => [n.id, n]));
   const nodes = new Map();
-  const links = [];
-  for (let i = 0; i < result.path.length; i++) {
-    const id = result.path[i];
-    if (!nodes.has(id)) {
-      nodes.set(id, {
-        id,
-        depth: i,
-        degree: i === 0 || i === result.path.length - 1 ? 1 : 2,
-      });
-    }
-    if (i > 0) {
-      links.push({ source: result.path[i - 1], target: id, count: 1, sol: 0, token: 0 });
-    }
+  const edges = new Map();
+  const addNode = (n, depth) => {
+    if (nodes.has(n.id)) return;
+    nodes.set(n.id, { ...n, ...known.get(n.id), depth, degree: 0 });
+  };
+  const addEdge = (link) => {
+    const { source, target } = link;
+    const key = canon(source, target);
+    if (edges.has(key)) return;
+    nodes.get(source).degree++;
+    nodes.get(target).degree++;
+    edges.set(key, { ...link });
+  };
+  result.path.forEach((id, i) => {
+    addNode({ id }, i);
+    if (i) addEdge({ source: result.path[i - 1], target: id, count: 1, sol: 0, token: 0 });
+  });
+  for (const scan of scans) {
+    const depth = nodes.get(scan.address).depth + 1;
+    for (const n of scan.nodes) addNode(n, depth);
+    for (const link of scan.links) addEdge(link);
   }
-  return { mode: 'path', root: from, nodes: [...nodes.values()].map((n) => withName(n)), links };
-}
-
-function mergeGraph(base, add, clickedId) {
-  const clicked = base.nodes.find((n) => n.id === clickedId);
-  const clickedDepth = clicked ? clicked.depth : 0;
-  const nodes = new Map(base.nodes.map((n) => [n.id, n]));
-  for (const n of add.nodes) {
-    if (n.id === clickedId || nodes.has(n.id)) continue;
-    nodes.set(n.id, { ...n, depth: clickedDepth + 1 });
-  }
-  const links = [...base.links];
-  const have = new Set(base.links.map((l) => canon(l.source, l.target)));
-  for (const l of add.links) {
-    if (have.has(canon(l.source, l.target))) continue;
-    links.push(l);
-  }
-  return { ...base, nodes: [...nodes.values()].map((n) => withName(n)), links };
+  return {
+    mode: 'path', root: result.path[0],
+    nodes: [...nodes.values()].map((n) => withName(n)), links: [...edges.values()],
+  };
 }
 
 function rugLabel(value) {

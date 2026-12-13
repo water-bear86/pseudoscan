@@ -2,22 +2,25 @@ import { useEffect, useState } from 'react';
 import { getAccount } from './api.js';
 import { short, solOf, fmtAmount } from './util.js';
 
-export default function Inspector({ node, neighbors, onClose, onCrawlHere, onPathTo, onExpand, rpcUrl }) {
+export default function Inspector({
+  node, neighbors, onClose, onCrawlHere, onPathTo, onExpand, onCollapse, expanded, expanding, rpcUrl,
+}) {
   const [acct, setAcct] = useState(null);
   const [err, setErr] = useState(null);
+  const id = node?.id;
 
   useEffect(() => {
-    if (!node) return;
+    if (!id) return;
     setAcct(null);
     setErr(null);
     let alive = true;
-    getAccount(node.id, rpcUrl)
+    getAccount(id, rpcUrl)
       .then((d) => alive && setAcct(d))
       .catch((e) => alive && setErr(e.message));
     return () => {
       alive = false;
     };
-  }, [node, rpcUrl]);
+  }, [id, rpcUrl]);
 
   if (!node) return null;
 
@@ -71,8 +74,9 @@ export default function Inspector({ node, neighbors, onClose, onCrawlHere, onPat
         )}
 
         <div className="actions">
-          <button className="btn primary" onClick={() => onExpand(node.id)}>
-            Expand
+          <button className="btn primary" disabled={!!expanding} aria-expanded={expanded}
+            onClick={() => expanded ? onCollapse(id) : onExpand(id)}>
+            {expanding === id ? 'Expanding…' : expanded ? 'Collapse' : 'Expand'}
           </button>
           <button className="btn ghost" onClick={() => onCrawlHere(node.id)}>
             Re-root

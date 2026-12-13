@@ -177,6 +177,33 @@ export function tourRoute({ root, links, path }) {
   return route.length > 1 ? route : [];
 }
 
+// A link in a scan is evidence for that scan only. An open child can stay
+// visible through a second parent, but a detached cycle cannot keep itself open.
+export function reachableBranches(seedIds, branches, removeId, neighbors) {
+  const visible = new Set(seedIds);
+  const remaining = new Set(branches.filter(row => row.address !== removeId));
+  const kept = [];
+  // A surviving parent may have been opened after its child. Place it first
+  // so combine() has a layer for every scan center as it rebuilds the graph.
+  let before;
+  do {
+    before = remaining.size;
+    for (const row of remaining) {
+      if (!visible.has(row.address)) continue;
+      kept.push(row);
+      remaining.delete(row);
+      for (const id of neighbors(row)) visible.add(id);
+    }
+  } while (remaining.size && remaining.size < before);
+  return kept;
+}
+
+export function collapseFlow(flow, branches, removeId) {
+  // Include named accounts too. flowIds() is only for unresolved name lookups.
+  const neighbors = row => [...row.inflows, ...row.outflows].map(n => n.address);
+  return reachableBranches([flow.address, ...neighbors(flow)], branches, removeId, neighbors);
+}
+
 // Each expansion is a fresh one-hop scan. First sight fixes the node's
 // position, even if another scan later finds it through a different branch.
 export function combine(models) {

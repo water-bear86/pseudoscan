@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { wordmark } from './wordmark.js';
 import { brandImage } from './labels.js';
-import { STEP, createCameraRig, tourPoint, tourStop } from './camera.js';
+import { STEP, MAX_DEPTH, MAX_HEIGHT, createCameraRig, tourPoint, tourStop } from './camera.js';
 import { short } from '../util.js';
 import { tourRoute } from './graph.js';
 
@@ -22,11 +22,16 @@ function randomSequence(seed) {
   };
 }
 
+const spreadScale = (spread, scale) => scale.set(1, 0.48 + 0.52 * spread, spread);
+
 // The order of discovery is stable. A new neighbor only takes a free position,
 // even when the same account shows up in several layers or has two-way flows.
-export function layout(model) {
+export function layout(model, spread) {
   const counts = new Map(),
-    places = new Map();
+    places = new Map(),
+    bands = new Map();
+  const adjustable = !model.trace && Number.isFinite(spread);
+  const scale = adjustable && spreadScale(clamp(spread, 0, 1), new T.Vector3());
   const route = new Set(model.path);
   for (const n of model.nodes) {
     const d = n.layer || 0;
@@ -36,19 +41,32 @@ export function layout(model) {
       Array.from(n.id).reduce((v, c) => Math.imul(v ^ c.charCodeAt(0), 16777619), 37),
     );
     const main = route.has(n.id) || n.id === model.root;
-    const phase = (index * 0.618033989 + (d > 0 ? 0.58 : 0.24)) % 1;
+    const phase = (index * 0.618033989 + (d > 0 ? (adjustable ? 0.73 : 0.58) : 0.24)) % 1;
     const band = 1 + Math.floor(index / 20);
-    const height = Math.min(153, 111 + (band - 1) * 12);
+    const height = adjustable
+      ? Math.min(MAX_HEIGHT, 130 + (band - 1) * 5)
+      : Math.min(153, 111 + (band - 1) * 12);
     const p = new T.Vector3(d * STEP, 0, 0);
     if (!main) {
       p.x += (rand() - 0.5) * 100;
       p.y = (phase - 0.5) * 2 * height;
-      p.z = (rand() - 0.5) * 145;
+      if (adjustable && n.parent && n.parent !== model.root) {
+        // One narrow depth band per opened wallet, spread progressively
+        // across the volume without reassigning earlier branches.
+        if (!bands.has(n.parent)) {
+          const lane = (0.77 + bands.size * 0.414213562) % 1;
+          bands.set(n.parent, (2 * lane - 1) * (MAX_DEPTH - 21));
+        }
+        p.z = bands.get(n.parent) + (rand() - 0.5) * 42;
+      } else {
+        p.z = (rand() - 0.5) * (adjustable ? 2 * MAX_DEPTH : 145);
+      }
       if (d === 0 && Math.abs(p.y) < 32) p.y += p.y < 0 ? -36 : 36;
     } else if (n.id !== model.root) {
-      p.y = Math.sin(d * 2) * 34;
-      p.z = Math.cos(d * 3) * 20;
+      p.y = Math.sin(d * 2) * (adjustable ? 58 : 34);
+      p.z = Math.cos(d * 3) * (adjustable ? 78 : 20);
     }
+    if (adjustable) p.multiply(scale);
     places.set(n.id, p);
   }
   return places;
@@ -235,7 +253,8 @@ export function createScene(el, handlers) {
   const scene = new T.Scene();
   const dust = background(scene);
   const group = new T.Group();
-  scene.add(group);
+  const fixed = new T.Group();
+  scene.add(group, fixed);
   const tags = document.createElement('div');
   tags.className = 'map-tags';
   el.append(canvas, tags);
@@ -276,6 +295,7 @@ export function createScene(el, handlers) {
     min = 0,
     max = 0;
   let lines,
+    rangeLines,
     spine,
     devLinks,
     sprites,
@@ -310,16 +330,37 @@ export function createScene(el, handlers) {
     }
   };
 
-  function build(model, expanded) {
+  let builtModel,
+    builtExpanded,
+    spreadTarget = null;
+
+  function build(model, expanded, spread) {
+    const target = !model.trace && Number.isFinite(spread) ? clamp(spread, 0, 1) : null;
+    const sameGraph = model === builtModel && expanded === builtExpanded;
+    const adjustable = target !== null;
+    const sameMode = adjustable === (spreadTarget !== null);
+    spreadTarget = target;
+    // The slider changes the transform only. Keep every buffer, badge,
+    // selection and in-flight particle alive while the control is moving.
+    if (sameGraph && sameMode) return;
+    if (!adjustable) group.scale.setScalar(1);
+    else if (!sameMode || model.root !== builtModel?.root) spreadScale(target, group.scale);
+    builtModel = model;
+    builtExpanded = expanded;
     disposeGroup(group);
+    disposeGroup(fixed);
     tracing = !!model.trace;
     focusEdges = null;
     tags.replaceChildren();
-    const places = layout(model);
+    visibleTags = [];
+    const places = layout(model, adjustable ? 1 : undefined);
+    if (!places.has(hover)) hovered(null);
     routeNodes = routeIds(model);
     route = routeNodes.slice(1).map((id, i) => linkCurve(places.get(routeNodes[i]), places.get(id)));
     const routeSet = new Set(routeNodes);
     const root = places.get(model.root);
+    const previousMin = min,
+      previousMax = max;
     min = 0;
     max = 0;
     parents = new Map(model.nodes.map((n) => [n.id, n.parent]));
@@ -341,6 +382,8 @@ export function createScene(el, handlers) {
       const color = tracing && !home ? traceColor(n.layer < 0, n.possible) : colorOf(n);
       return { ...n, p, size, home, hub, color, born: oldIds.has(n.id) ? -10 : time };
     });
+    if (!tracing && (min > previousMin || max < previousMax))
+      state.pan = clamp(state.pan, min * STEP, max * STEP);
     const segments = [],
       colors = [],
       bright = [],
@@ -416,8 +459,11 @@ export function createScene(el, handlers) {
       edgeFor.set(edge.target + '|' + edge.source, edge);
     }
     selection = undefined;
+    lines = lineSet(group, segments, colors, 0.7);
+    spine = lineSet(group, bright, glints, 0.95);
     // Range rings and tick marks are anchored to the queried wallet.
     if (root) {
+      segments.length = colors.length = 0;
       const range = [23, 34, 60, 96, 145];
       for (const r of range) {
         const count = 256;
@@ -434,9 +480,8 @@ export function createScene(el, handlers) {
           } else add(at(i, r), at(i + 1, r), cyan, r === 23 ? 0.46 : 0.105);
         }
       }
-    }
-    lines = lineSet(group, segments, colors, 0.7);
-    spine = lineSet(group, bright, glints, 0.95);
+      rangeLines = lineSet(fixed, segments, colors, 0.7);
+    } else rangeLines = null;
     // Only accent direct transfers between labeled developers. A shared
     // counterparty does not constitute a direct link.
     const developers = new Set(points.filter((n) => n.creator).map((n) => n.id));
@@ -467,8 +512,8 @@ export function createScene(el, handlers) {
           size: rand() * 1.8 + 0.25,
         });
       }
-      core = glow(group, clouds, star, 0);
-    }
+      core = glow(fixed, clouds, star, 0);
+    } else core = null;
     stream = glow(group, embers, star, 2);
     const white = '#e8fffa';
     glider = glow(group, [{ p: zero, color: white, size: 22 }], beacon, 7);
@@ -514,8 +559,8 @@ export function createScene(el, handlers) {
         colorsRing.push(0.68, 1, 1);
       }
     }
-    ring = lineSet(group, marks, colorsRing, 0.89);
-    highlight = glow(group, [{ p: zero, color: cyan, size: 64 }], star, 2);
+    ring = lineSet(fixed, marks, colorsRing, 0.89);
+    highlight = glow(fixed, [{ p: zero, color: cyan, size: 64 }], star, 2);
     pulses = flowPoints;
     sparks = glow(group, pulses, star, 4);
     const tails = Array(flowPoints.length * 6).fill(0);
@@ -597,6 +642,7 @@ export function createScene(el, handlers) {
     if (devLinks) devLinks.visible = state.devs;
     spine.material.opacity = state.devs ? 0.12 : 0.95;
     lines.material.opacity = state.devs || state.identities ? 0.24 : 0.7;
+    if (rangeLines) rangeLines.material.opacity = lines.material.opacity;
     rays.material.opacity = state.devs || state.identities ? 0.26 : 0.88;
     stream.material.uniforms.intensity.value = sparks.material.uniforms.intensity.value =
       state.devs || state.identities ? 0.28 : 1;
@@ -626,7 +672,9 @@ export function createScene(el, handlers) {
     const candidates = [];
     const compact = width < 760;
     for (const n of points) {
-      screen.copy(n.p).project(camera);
+      screen.copy(n.p).multiply(group.scale);
+      n.distance = screen.distanceTo(camera.position);
+      screen.project(camera);
       n.x = ((screen.x + 1) * width) / 2;
       n.y = ((1 - screen.y) * height) / 2;
       n.visible = screen.z < 1 && screen.z > 0 && n.x > 0 && n.y > 0 && n.x < width && n.y < height;
@@ -695,7 +743,7 @@ export function createScene(el, handlers) {
         ? n.diameter / 2 + (n.creator ? 12 : 6)
         : Math.max(
             n.home ? 26 : n.hub ? 15 : 10,
-            ((n.size * height) / Math.max(n.p.distanceTo(camera.position), 1)) * 0.092,
+            ((n.size * height) / Math.max(n.distance, 1)) * 0.092,
           );
       const below = [n.x, n.y + gap + h / 2],
         above = [n.x, n.y - gap - h / 2];
@@ -755,8 +803,20 @@ export function createScene(el, handlers) {
     prev = ts;
     if (!state.reduced) time += dt;
     handlers.tick(dt);
+    if (spreadTarget !== null && group.scale.z !== spreadTarget) {
+      const instant = state.reduced || state.tour !== null;
+      const spread = instant ? spreadTarget : T.MathUtils.damp(group.scale.z, spreadTarget, 18, dt);
+      spreadScale(Math.abs(spread - spreadTarget) < 0.001 ? spreadTarget : spread, group.scale);
+    }
     // Reserve space in the overview so opening a lead keeps the receipt fixed.
-    rig.update({ ...state, dt, min, max: tracing ? Math.max(max, 2) : max, route });
+    rig.update({
+      ...state,
+      dt,
+      min,
+      max: tracing ? Math.max(max, 2) : max,
+      route,
+      graphScale: spreadTarget === null ? null : group.scale,
+    });
     dust.position.x = camera.position.x * 0.82;
     const size = (height * px) / (2 * Math.tan((camera.fov * Math.PI) / 360));
     for (const obj of [dust, sprites, sparks, core, cursor]) {
@@ -800,11 +860,11 @@ export function createScene(el, handlers) {
         attr.setXYZ(0, tint.r, tint.g, tint.b);
         attr.needsUpdate = true;
       }
-      ring.position.copy(target.p);
+      ring.position.copy(target.p).multiply(group.scale);
       ring.quaternion.copy(camera.quaternion);
       ring.rotateZ(time * 0.45);
-      ring.scale.setScalar((target.p.distanceTo(camera.position) * 28) / height);
-      highlight.position.copy(target.p);
+      ring.scale.setScalar((ring.position.distanceTo(camera.position) * 28) / height);
+      highlight.position.copy(ring.position);
       highlight.material.uniforms.intensity.value = 0.33;
     }
     if (selection !== picked || !state.reduced) {

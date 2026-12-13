@@ -1,6 +1,8 @@
 import { Box3, Vector3, MathUtils } from 'three';
 
 export const STEP = 166;
+export const MAX_DEPTH = 116;
+export const MAX_HEIGHT = 144;
 const { clamp, damp, lerp, smoothstep } = MathUtils;
 const tracks = new WeakMap();
 
@@ -89,9 +91,17 @@ export function createCameraRig(camera) {
     previousTour = null;
   let angle = 0,
     tilt = 0,
-    distance = 0;
+    distance = 0,
+    spreadable = false;
   const tangent = () => Math.tan((camera.fov * Math.PI) / 360);
-  const baseDistance = () => clamp(661 / camera.aspect, 345, 620) / (2 * tangent());
+  const baseDistance = () => {
+    const normal = clamp(661 / camera.aspect, 345, 620) / (2 * tangent());
+    if (!spreadable) return normal;
+    // Reserve the entire first hop once, even on portrait screens. Moving
+    // the spread slider must never push the camera backward or forward.
+    const fit = Math.max(MAX_HEIGHT + 14, (STEP + 68) / camera.aspect);
+    return Math.max(normal, MAX_DEPTH + fit / tangent());
+  };
 
   return {
     orbit(dx, dy) {
@@ -118,7 +128,8 @@ export function createCameraRig(camera) {
       mode = 'manual';
       transition = null;
     },
-    update({ dt, pan, elevation, dragging, tour, reduced, wide, min, max, route }) {
+    update({ dt, pan, elevation, dragging, tour, reduced, wide, min, max, route, graphScale }) {
+      spreadable = !!graphScale;
       const snap = reduced || dragging;
       x = snap ? pan : damp(x, pan, 6, dt);
       y = snap ? elevation : damp(y, elevation, 6, dt);
@@ -147,14 +158,17 @@ export function createCameraRig(camera) {
           right = bounds.max.x;
         const targetX = stationary ? (left + right) / 2 : lerp(start, end, clamp(tour, 0, 1));
         const halfWidth = stationary ? (right - left) / 2 + 24 : 24;
-        const halfHeight = Math.max(Math.abs(bounds.min.y), Math.abs(bounds.max.y));
+        const halfHeight =
+          Math.max(Math.abs(bounds.min.y), Math.abs(bounds.max.y)) * (graphScale?.y ?? 1);
         const fit = Math.max(halfHeight / (0.68 * tangent()), halfWidth / (0.8 * horizontal));
-        distance = Math.max(base, bounds.max.z + fit);
+        distance = Math.max(base, bounds.max.z * (graphScale?.z ?? 1) + fit);
         look.set(targetX, 0, 0);
         angle = tilt = 0;
       } else if (wide) {
         look.set(((min + max) * STEP) / 2, 0, 0);
         distance = Math.max(base, ((max - min) * STEP * 1.16 + 315) / (2 * horizontal), 415);
+        if (spreadable)
+          distance = Math.max(distance, MAX_DEPTH + (((max - min) * STEP) / 2 + 68) / horizontal);
         angle = tilt = 0;
       }
 
