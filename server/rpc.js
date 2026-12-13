@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isSignature } from './transfers.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ENV_FILE = join(__dirname, '..', '.env');
@@ -92,7 +93,49 @@ export async function rpc(method, params, baseUrl = DEFAULT_RPC_URL, { signal } 
   }
 }
 
+// The graph gathers signatures from a wallet and its token accounts before
+// deduplicating receipts. Fill that second step from the same finalized page.
+// A custom endpoint never reads or populates this mainnet cache.
+const parsedPages = new Map();
+const MAX_PAGE_BYTES = 16 * 1024 * 1024;
+let pageBytes = 0;
+
+function rememberPage(txs) {
+  for (const tx of txs) {
+    const signature = tx.transaction.signatures[0];
+    if (parsedPages.has(signature)) continue;
+    const bytes = Buffer.byteLength(JSON.stringify(tx));
+    if (bytes > MAX_PAGE_BYTES) continue;
+    while (pageBytes + bytes > MAX_PAGE_BYTES || parsedPages.size >= 1000) {
+      const first = parsedPages.keys().next().value;
+      pageBytes -= parsedPages.get(first).bytes;
+      parsedPages.delete(first);
+    }
+    parsedPages.set(signature, { tx, bytes });
+    pageBytes += bytes;
+  }
+}
+
 export async function getSignaturesForAddress(address, limit = 15, baseUrl) {
+  if (!baseUrl && limit <= 100 && new URL(DEFAULT_RPC_URL).hostname === 'mainnet.helius-rpc.com') {
+    try {
+      const page = await rpc('getTransactionsForAddress', [address, {
+        transactionDetails: 'full', encoding: 'jsonParsed', maxSupportedTransactionVersion: 1,
+        commitment: 'finalized', limit, sortOrder: 'desc',
+      }], undefined, { signal: AbortSignal.timeout(6000) });
+      if (Array.isArray(page?.data) && page.data.length <= limit &&
+          page.data.every(tx => isSignature(tx?.transaction?.signatures?.[0]) &&
+            Array.isArray(tx.transaction.message?.instructions) && tx.meta)) {
+        rememberPage(page.data);
+        return page.data.map(tx => ({
+          signature: tx.transaction.signatures[0], slot: tx.slot, err: tx.meta.err,
+          blockTime: tx.blockTime, confirmationStatus: 'finalized',
+        }));
+      }
+    } catch {
+      // Fall back to Solana's standard methods when full history is unavailable.
+    }
+  }
   try {
     return await rpc('getSignaturesForAddress', [address, { limit }], baseUrl);
   } catch {
@@ -101,6 +144,7 @@ export async function getSignaturesForAddress(address, limit = 15, baseUrl) {
 }
 
 export async function getTransactionParsed(signature, baseUrl) {
+  if (!baseUrl && parsedPages.has(signature)) return parsedPages.get(signature).tx;
   try {
     return await rpc(
       'getTransaction',

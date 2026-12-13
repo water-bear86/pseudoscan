@@ -55,6 +55,39 @@ test('hosted jobs reject invalid inputs before using provider credits', async ()
   assert.equal(result.status, 403);
 });
 
+test('finalized history feeds the graph cache, with standard RPC fallback and custom endpoint isolation', async t => {
+  const previous = process.env;
+  let client;
+  try {
+    process.env = { ...previous, SOLANA_RPC_URL: 'https://mainnet.helius-rpc.com/' };
+    client = await import('../server/rpc.js?test-parsed-pages');
+  } finally {
+    process.env = previous;
+  }
+  const address = '1'.repeat(32);
+  const signature = '1'.repeat(64);
+  const receipt = { slot: 10, meta: { err: null }, transaction: { signatures: [signature], message: { instructions: [] } } };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    const input = JSON.parse(body);
+    calls.push(input);
+    const result = input.method === 'getTransactionsForAddress'
+      ? { data: calls.length === 1 ? [receipt] : [null] }
+      : input.method === 'getTransaction' ? { slot: 12 } : [{ signature }];
+    return Response.json({ result });
+  });
+  const rows = await client.getSignaturesForAddress(address, 60);
+  assert.equal(rows[0].signature, signature);
+  assert.equal(calls[0].params[1].commitment, 'finalized');
+  assert.deepEqual(await client.getTransactions([signature]), [receipt]);
+  assert.equal(calls.length, 1);
+  assert.equal((await client.getTransactionParsed(signature, 'https://example.invalid')).slot, 12);
+  assert.deepEqual(await client.getSignaturesForAddress(address), [{ signature }]);
+  assert.deepEqual(calls.map(c => c.method), [
+    'getTransactionsForAddress', 'getTransaction', 'getTransactionsForAddress', 'getSignaturesForAddress',
+  ]);
+});
+
 // Send exact request targets without browser URL normalization.
 function send(path, { method = 'GET', headers, body } = {}) {
   return new Promise((resolve, reject) => {
