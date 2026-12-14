@@ -185,6 +185,60 @@ export function pseudoApi() {
   return { name: 'psuedo-api', configureServer: mount, configurePreviewServer: mount };
 }
 
+// Solana Blink (Actions) payload for a token analysis. A GET returns a card —
+// title, a grounded market summary, and an "Open in PSEUDO" external link — so
+// sharing the action URL unfurls as a Blink on supporting clients (X, Phantom).
+function actionBase(req) {
+  const host = req.headers.host || 'pseudoscan.xyz';
+  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function compactUsd(n) {
+  const sign = n < 0 ? '-' : '';
+  const a = Math.abs(n);
+  return sign + (a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' : a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' : a >= 1e3 ? (a / 1e3).toFixed(1) + 'k' : a.toFixed(2));
+}
+
+async function tokenAction(mint, gecko, base) {
+  const open = `${base}/?mint=${encodeURIComponent(mint)}`;
+  const icon = `${base}/pseudo-mark.svg`;
+  const generic = {
+    icon,
+    title: 'Solana token',
+    description: 'Trace who is behind this token on PSEUDO.',
+    label: 'Open in PSEUDO',
+    links: { actions: [{ label: 'Open in PSEUDO', href: open }] },
+  };
+  let m = null;
+  try {
+    m = await gecko.tokenMarket(mint);
+  } catch {
+    return generic;
+  }
+  if (!m) return generic;
+  const name = m.name || m.symbol || 'Solana token';
+  const top = m.topHolders || [];
+  const conc = top.reduce((s, h) => s + (h.percentage || 0), 0);
+  const bits = [];
+  if (m.priceUsd != null) {
+    const p = m.priceUsd >= 1 ? '$' + m.priceUsd.toFixed(2) : m.priceUsd >= 0.01 ? '$' + m.priceUsd.toFixed(4) : '$' + m.priceUsd.toExponential(2);
+    bits.push(p);
+  }
+  if (m.marketCapUsd != null) bits.push('mcap $' + compactUsd(m.marketCapUsd));
+  if (m.holdersCount != null) bits.push(m.holdersCount.toLocaleString() + ' holders');
+  bits.push('trace creator, funders & holders');
+  const description =
+    bits.join(' · ') + (top.length ? ` — top ${top.length} wallets hold ${conc.toFixed(1)}% of supply.` : '.');
+  return {
+    icon: m.image || icon,
+    title: name + (m.symbol && m.symbol !== name ? ` (${m.symbol})` : ''),
+    description,
+    label: 'Open in PSEUDO',
+    links: { actions: [{ label: 'Open in PSEUDO', href: open }] },
+  };
+}
+
 export function createApi({ hosted = false, coinGeckoKey } = {}) {
   // One CoinGecko client (market + replay) per resolved key. The server key is
   // the default; a dev can supply their own per-request without restarting.
@@ -208,8 +262,17 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
     if (p === '/api/health') {
       return json(res, 200, hosted ? { ok: true } : { ok: true, rpc: new URL(DEFAULT_RPC_URL).origin });
     }
-    if (hosted && req.headers['sec-fetch-site'] === 'cross-site')
+    if (hosted && req.headers['sec-fetch-site'] === 'cross-site' && !p.startsWith('/api/actions/'))
       return json(res, 403, { error: 'Open this search on PSEUDO.' });
+    if (p.startsWith('/api/actions/token/') && req.method === 'GET') {
+      const mint = p.slice('/api/actions/token/'.length);
+      if (!isAddress(mint)) return json(res, 400, { error: 'Invalid token mint.' });
+      try {
+        return json(res, 200, await tokenAction(mint, getServices().gecko, actionBase(req)));
+      } catch {
+        return json(res, 502, { error: 'Unavailable.' });
+      }
+    }
     if (p.startsWith('/api/job/') && req.method === 'GET') {
       const job = jobs.get(p.slice('/api/job/'.length));
       if (!job) return json(res, 404, { error: 'job not found' });

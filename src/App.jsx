@@ -1012,6 +1012,7 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
   const source = platform || mintEvidence?.tokenProgram;
   const [proof, setProof] = useState('');
   const [copyStatus, setCopyStatus] = useState('');
+  const [shareStatus, setShareStatus] = useState('');
   const [profile, setProfile] = useState(result.profile || null);
   const address = useRef(null);
   const name = rugLabel(result.name);
@@ -1065,6 +1066,16 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
     }
   }
 
+  async function shareBlink() {
+    try {
+      await navigator.clipboard.writeText(`${location.origin}/api/actions/token/${mint}`);
+      setShareStatus('Copied');
+    } catch {
+      setShareStatus('Copy failed');
+    }
+    setTimeout(() => setShareStatus(''), 2000);
+  }
+
   const launches = (profile?.launches || []).filter(
     (launch) =>
       launch.creator === creator &&
@@ -1102,6 +1113,9 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
             {source && source + ' · '}Mint · {short(mint)} ↗
           </a>
         </div>
+        <button type="button" className="rug-share" onClick={shareBlink} title="Copy Blink link">
+          {shareStatus || 'Share'}
+        </button>
       </header>
       <section className={'rug-evidence' + (verified || mintEvidence ? '' : ' pending')}>
         <h2>

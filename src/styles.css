@@ -879,6 +879,21 @@ body {
 .fund-pnl.down { color: #f87171; }
 .fund-pnl.flat { color: var(--muted); }
 
+.rug-share {
+  margin-left: auto;
+  align-self: flex-start;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.rug-share:hover { border-color: var(--accent); }
+
 .flow-loading {
   position: absolute;
   inset: 0;
