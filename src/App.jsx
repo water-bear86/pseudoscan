@@ -1309,6 +1309,36 @@ function RugMarket({ mint, roles, originator, onWallet }) {
   const creatorPnl = originator ? data?.wallets?.[originator] : null;
   const dist = token?.distribution;
 
+  // A grounded, deterministic summary — every clause is either a launch-receipt
+  // fact or a CoinGecko figure. No inference, no verdict: the numbers speak.
+  const creatorHolder = holders.find((h) => roles[h.address] === 'creator');
+  const flagged = holders.filter((h) => roles[h.address]);
+  const lines = [];
+  if (token) {
+    const parts = [];
+    if (token.priceUsd != null) parts.push(`trades at ${fmtUsd(token.priceUsd)}`);
+    if (token.marketCapUsd != null) parts.push(`${fmtUsd(token.marketCapUsd)} market cap`);
+    if (token.holdersCount != null) parts.push(`${token.holdersCount.toLocaleString()} holders`);
+    if (token.gtVerified) parts.push('GT-verified');
+    else if (token.isNsfw) parts.push('NSFW-flagged');
+    lines.push((token.name || token.symbol || 'This token') + (parts.length ? ' ' + parts.join(', ') : '') + '.');
+  }
+  if (holders.length > 0) {
+    lines.push(
+      `The top ${holders.length} wallets hold ${concentrated.toFixed(1)}% of supply` +
+        (flagged.length ? ` — ${flagged.length} are wallets already tied to this launch.` : '.'),
+    );
+  }
+  if (creatorHolder) {
+    const realized = creatorPnl?.realizedPnlUsd != null ? ` and has realized ${fmtUsd(creatorPnl.realizedPnlUsd)}` : '';
+    lines.push(`The signed creator is holder #${creatorHolder.rank} at ${creatorHolder.percentage.toFixed(1)}%${realized}.`);
+  } else if (creatorPnl && (creatorPnl.realizedPnlUsd != null || creatorPnl.unrealizedPnlUsd != null)) {
+    const bits = [];
+    if (creatorPnl.realizedPnlUsd != null) bits.push(`realized ${fmtUsd(creatorPnl.realizedPnlUsd)}`);
+    if (creatorPnl.unrealizedPnlUsd != null) bits.push(`unrealized ${fmtUsd(creatorPnl.unrealizedPnlUsd)}`);
+    lines.push(`The creator's on-chain PnL: ${bits.join(' and ')}.`);
+  }
+
   if (!token && !creatorPnl && !data) return null;
 
   return (
@@ -1316,6 +1346,14 @@ function RugMarket({ mint, roles, originator, onWallet }) {
       <h2>
         Market context <small>CoinGecko</small>
       </h2>
+      {lines.length > 0 && (
+        <div className="rug-narrative">
+          {lines.map((l, i) => (
+            <p key={i}>{l}</p>
+          ))}
+          <div className="narrative-note">Every figure is from the launch receipt or CoinGecko.</div>
+        </div>
+      )}
       {data && !token && !creatorPnl && (
         <div className="rug-note" role="status">This mint is not indexed on CoinGecko yet.</div>
       )}
@@ -1390,6 +1428,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [pnlMap, setPnlMap] = useState({});
   const request = useRef(null);
   const { mint, signature, creator } = result;
   useEffect(() => {
@@ -1398,6 +1437,19 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
     setLoading(false);
     return () => request.current?.abort();
   }, [mint, signature, creator, rpcUrl]);
+  // Funder + peer PnL, so the funding tree is money-aware too.
+  useEffect(() => {
+    if (!report) return;
+    const addresses = [
+      ...new Set([report.funding?.address, ...(report.peers || []).map((p) => p.address)].filter(Boolean)),
+    ];
+    if (!addresses.length) return;
+    let alive = true;
+    enrich([], addresses).then((r) => alive && setPnlMap(r.wallets || {})).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [report]);
 
   async function trace() {
     const controller = new AbortController();
@@ -1452,6 +1504,11 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
             <button type="button" title={source.address} onClick={() => onWallet(source.address)}>
               {source.service && source.service + ' · '}{short(source.address)} →
             </button>
+            {pnlMap[source.address]?.totalPnlUsd != null && (
+              <span className={'fund-pnl ' + pnlClass(pnlMap[source.address].totalPnlUsd)}>
+                {fmtUsd(pnlMap[source.address].totalPnlUsd)}
+              </span>
+            )}
             {source.batchSize > 1 && <span>{source.batchSize} recipients in this payment</span>}
           </div>
           <ul className="fund-tree">
@@ -1466,6 +1523,11 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
                       {short(address)} →
                     </button>
                     <code>{fundingAmount(payment.lamports)}</code>
+                    {pnlMap[address]?.totalPnlUsd != null && (
+                      <span className={'fund-pnl ' + pnlClass(pnlMap[address].totalPnlUsd)}>
+                        {fmtUsd(pnlMap[address].totalPnlUsd)}
+                      </span>
+                    )}
                   </div>
                   <div className="fund-receipts">
                     <a href={'https://solscan.io/tx/' + payment.signature} target="_blank"
