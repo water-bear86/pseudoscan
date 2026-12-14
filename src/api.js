@@ -143,3 +143,20 @@ export async function getReplay(mint, batch, signal) {
     throw new Error(data?.error || 'Replay data unavailable. Try again shortly.');
   return data;
 }
+
+// Best-effort market enrichment. Never throws: a missing key, an un-indexed
+// mint, or a down provider all collapse to an empty result so a graph still
+// renders its topology.
+export async function enrich(mints = [], wallets = [], cgKey) {
+  try {
+    const r = await fetch('/api/enrich', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mints, wallets, cgKey }),
+    });
+    if (!r.ok) return { tokens: {}, wallets: {} };
+    return r.json();
+  } catch {
+    return { tokens: {}, wallets: {} };
+  }
+}

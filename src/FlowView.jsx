@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { short } from './util.js';
+import { short, fmtUsd, pnlClass } from './util.js';
+
+const SOL_MINT = 'So11111111111111111111111111111111111111112';
 
 // Common mint -> symbol for readable spoke labels (fallback to short mint).
 const MINT_SYMBOL = {
@@ -88,6 +90,28 @@ const timeAgo = (ts) => {
   return `${Math.floor(mo / 12)}y`;
 };
 
+// Aggregate USD value of a counterparty's recorded flow, folding SOL and SPL
+// transfers together with CoinGecko prices. Returns null when nothing is
+// priced, so the UI can hide the readout instead of printing a fake zero.
+function flowUsd(n, market) {
+  const tokens = market?.tokens;
+  if (!tokens) return null;
+  let total = 0;
+  let any = false;
+  const solPrice = tokens[SOL_MINT]?.priceUsd;
+  if (solPrice != null && n.sol) {
+    total += (Number(n.sol) / 1e9) * solPrice;
+    any = true;
+  }
+  for (const [mint, raw] of Object.entries(n.mints || {})) {
+    const t = tokens[mint];
+    if (t?.priceUsd == null) continue;
+    total += (Number(raw) / Math.pow(10, t.decimals ?? 6)) * t.priceUsd;
+    any = true;
+  }
+  return any ? total : null;
+}
+
 const CARD_W = 216;
 const CARD_H = 64;
 const GAP = 16;
@@ -98,7 +122,7 @@ const OUT_X = W - 170 - CARD_W;
 const WALLET_R = 96;
 const EXPAND_H = 250;
 
-function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled }) {
+function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled, market }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(null);
 
@@ -109,6 +133,8 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled }) {
   const infra = n.kind && n.kind !== 'wallet';
   const amount = flowSummary(n, dir);
   const mixed = n.inCount > 0 && n.outCount > 0;
+  const pnl = market?.wallets?.[n.address];
+  const usd = flowUsd(n, market);
 
   const onClick = (e) => {
     e.stopPropagation();
@@ -149,6 +175,11 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled }) {
       <span className="fn-row">
         <span className="fn-arrow">{dir === 'in' ? '▲' : '▼'}</span>
         <span className="fn-amount">{amount}</span>
+        {pnl?.totalPnlUsd != null && (
+          <span className={'fn-pnl ' + pnlClass(pnl.totalPnlUsd)}>
+            {fmtUsd(pnl.totalPnlUsd)}
+          </span>
+        )}
         <span className="fn-count">
           {count} tx{count === 1 ? '' : 's'}
         </span>
@@ -165,6 +196,22 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled }) {
             <span className="fn-kind">{n.label || n.kind}</span>
             {mixed && <span className="fn-split"> · {n.inCount} in / {n.outCount} out</span>}
           </span>
+          {usd != null && <span className="fn-usd">≈ {fmtUsd(usd)} in this sample</span>}
+          {pnl && (
+            <span className="fn-market">
+              {pnl.realizedPnlUsd != null && (
+                <span className="market-real">realized {fmtUsd(pnl.realizedPnlUsd)}</span>
+              )}
+              {pnl.unrealizedPnlUsd != null && (
+                <span className={'market-unreal ' + pnlClass(pnl.unrealizedPnlUsd)}>
+                  unrealized {fmtUsd(pnl.unrealizedPnlUsd)}
+                </span>
+              )}
+              {pnl.top?.length > 0 && (
+                <span className="market-tokens">{pnl.top.map(t => t.symbol).slice(0, 4).join(' · ')}</span>
+              )}
+            </span>
+          )}
           {allChips.length > 0 && <span className="fn-chips">{allChips.join(' · ')}</span>}
           {n.txs && n.txs.length > 0 ? (
             <div className="fn-txs">
@@ -185,13 +232,14 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled }) {
   );
 }
 
-export default function FlowView({ center, centerName, data, loading, pending, onRecenter }) {
+export default function FlowView({ center, centerName, data, market, loading, pending, onRecenter }) {
   const scrollRef = useRef(null);
   const drag = useRef(null);
   const [expanded, setExpanded] = useState(null); // { dir, address } | null
 
   const inflows = data?.inflows || [];
   const outflows = data?.outflows || [];
+  const centerPnl = market?.wallets?.[center];
 
   const isExp = (dir, a) => expanded && expanded.dir === dir && expanded.address === a;
 
@@ -338,6 +386,11 @@ export default function FlowView({ center, centerName, data, loading, pending, o
             <>
               <span className="fw-label">{centerName || 'wallet'}</span>
               <span className="fw-addr">{short(center)}</span>
+              {centerPnl?.totalPnlUsd != null && (
+                <span className={'fw-pnl ' + pnlClass(centerPnl.totalPnlUsd)}>
+                  {fmtUsd(centerPnl.totalPnlUsd)}
+                </span>
+              )}
               <span className="fw-hint">click to inspect · double-click to recenter</span>
             </>
           )}
@@ -354,6 +407,7 @@ export default function FlowView({ center, centerName, data, loading, pending, o
             onToggle={toggle}
             onRecenter={onRecenter}
             disabled={transitioning}
+            market={market}
           />
         ))}
         {outNodes.map((n) => (
@@ -367,6 +421,7 @@ export default function FlowView({ center, centerName, data, loading, pending, o
             onToggle={toggle}
             onRecenter={onRecenter}
             disabled={transitioning}
+            market={market}
           />
         ))}
 

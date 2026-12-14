@@ -2,6 +2,7 @@
 
 import { traceFunding, FundingError } from './funding.js';
 import { createReplayService, ReplayError } from './replay.js';
+import { createGecko, enrich } from './coingecko.js';
 import { randomUUID } from 'node:crypto';
 import { crawl } from './crawl.js';
 import { findPath } from './pathfind.js';
@@ -185,8 +186,16 @@ export function pseudoApi() {
 }
 
 export function createApi({ hosted = false, coinGeckoKey } = {}) {
+  // One CoinGecko client (market + replay) per resolved key. The server key is
+  // the default; a dev can supply their own per-request without restarting.
+  const envKey = coinGeckoKey || '';
+  const services = new Map();
+  const getServices = (key) => {
+    const k = (key || envKey || '').trim();
+    if (!services.has(k)) services.set(k, { gecko: createGecko(k), replay: createReplayService(k) });
+    return services.get(k);
+  };
   const jobs = new Map();
-  const replay = createReplayService(coinGeckoKey);
   const cached = responseCache();
   const allow = requestBudget();
   let active = 0;
@@ -224,14 +233,30 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
       if (rpcUrl && (typeof rpcUrl !== 'string' || rpcUrl.length > 2048 ||
           !URL.canParse(rpcUrl) || new URL(rpcUrl).protocol !== 'https:'))
         return json(res, 400, { error: 'Use an HTTPS Solana RPC endpoint.' });
+      // A dev can bring their own CoinGecko key in the settings panel; the
+      // hosted server always uses its own key and never accepts one from a
+      // browser, so the secret is not logged or forwarded.
+      const cgKey = hosted ? undefined : ((params.cgKey ?? url.searchParams.get('cgKey')) || '').trim() || undefined;
 
       if (p === '/api/replay' && req.method === 'GET') {
         try {
-          const data = await replay(url.searchParams.get('mint'), Number(url.searchParams.get('batch') || 1));
+          const data = await getServices(cgKey).replay(url.searchParams.get('mint'), Number(url.searchParams.get('batch') || 1));
           return json(res, 200, data);
         } catch (e) {
           if (e instanceof ReplayError) return json(res, e.status, { error: e.message });
           return json(res, 502, { error: 'Unable to load this replay. Try again shortly.' });
+        }
+      }
+
+      if (p === '/api/enrich' && req.method === 'POST') {
+        const mints = Array.isArray(params.mints) ? params.mints : [];
+        const wallets = Array.isArray(params.wallets) ? params.wallets : [];
+        if (mints.length > 30 || wallets.length > 40 || mints.length + wallets.length > 70)
+          return json(res, 400, { error: 'Too many items to enrich at once.' });
+        try {
+          return json(res, 200, await enrich(getServices(cgKey).gecko, { mints, wallets }));
+        } catch {
+          return json(res, 502, { error: 'Market enrichment is unavailable.' });
         }
       }
 

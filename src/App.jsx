@@ -13,6 +13,7 @@ import {
   getNames,
   resolveName,
   getNeighborsOf,
+  enrich,
 } from './api.js';
 import { short, canon, idOf } from './util.js';
 
@@ -60,6 +61,10 @@ export default function App() {
   const [rpcUrl, setRpcUrl] = useState(() =>
     import.meta.env.PROD ? '' : localStorage.getItem('psuedo.rpcUrl') || '',
   );
+  const [cgKey, setCgKey] = useState(() =>
+    import.meta.env.PROD ? '' : localStorage.getItem('psuedo.cgKey') || '',
+  );
+  const [market, setMarket] = useState({ tokens: {}, wallets: {} });
   const [showSettings, setShowSettings] = useState(false);
   const [defaultRpc, setDefaultRpc] = useState('');
   const [spatial, setSpatial] = useState(true);
@@ -113,6 +118,42 @@ export default function App() {
     setRpcUrl(v);
     if (v) localStorage.setItem('psuedo.rpcUrl', v);
     else localStorage.removeItem('psuedo.rpcUrl');
+  };
+  const updateCg = (key) => {
+    const v = (key || '').trim();
+    setCgKey(v);
+    if (v) localStorage.setItem('psuedo.cgKey', v);
+    else localStorage.removeItem('psuedo.cgKey');
+  };
+  const cgParam = import.meta.env.PROD ? undefined : cgKey.trim() || undefined;
+
+  // Which mints and wallets to price/enrich for the current flow or graph.
+  // wSOL is always included so SOL flows can be valued in USD.
+  const marketTargets = (data = {}) => {
+    const mints = new Set(['So11111111111111111111111111111111111111112']);
+    const wallets = new Set();
+    if (data.inflows || data.outflows) {
+      if (data.address) wallets.add(data.address);
+      for (const n of [...(data.inflows || []), ...(data.outflows || [])]) {
+        if (!n.kind || n.kind === 'wallet') wallets.add(n.address);
+        for (const key of ['mints', 'inMints', 'outMints'])
+          for (const m of Object.keys(n[key] || {})) mints.add(m);
+      }
+    } else {
+      for (const n of data.nodes || []) if (!n.kind || n.kind === 'wallet') wallets.add(n.id || n.address);
+      for (const l of data.links || []) for (const m of Object.keys(l.mints || {})) mints.add(m);
+    }
+    return { mints: [...mints].slice(0, 30), wallets: [...wallets].slice(0, 40) };
+  };
+
+  // Fire-and-forget enrichment. `live()` lets a stale response drop out after
+  // the user has already moved to a different search.
+  const enrichMarket = (data, live) => {
+    const { mints, wallets } = marketTargets(data);
+    if (wallets.length + mints.length <= 1) return;
+    enrich(mints, wallets, cgParam).then((result) => {
+      if (result?.tokens && result?.wallets && live()) setMarket(result);
+    });
   };
 
   const pathNodes = useMemo(() => {
@@ -172,6 +213,7 @@ export default function App() {
     setFlow(null);
     setBranches([]);
     setProfiles({});
+    setMarket({ tokens: {}, wallets: {} });
     setHistory([]);
     setError(null);
     setShowSettings(false);
@@ -197,6 +239,7 @@ export default function App() {
       lookupNames(flowIds(n), getNames, () => id === version.current).then((names) => {
         if (id === version.current) setFlow(withLabels(labeled, names));
       });
+      enrichMarket(labeled, () => id === version.current);
       return labeled.centerName || null;
     } catch (e) {
       setError(e.message);
@@ -365,6 +408,10 @@ export default function App() {
         const g = buildPathGraph(r);
         setGraph(g);
         enrich(g);
+        {
+          const pv = pathVersion.current;
+          enrichMarket(g, () => pv === pathVersion.current);
+        }
       }
     } catch (e) {
       setError(e.message);
@@ -419,6 +466,13 @@ export default function App() {
       setGraph((current) => buildPathGraph(pathResult, scans, current));
       const known = new Set(graph.nodes.map((n) => n.id));
       enrich({ nodes: add.nodes.filter((n) => !known.has(n.id)) });
+      {
+        const pv = pathVersion.current;
+        enrichMarket(
+          { nodes: [...add.nodes, ...graph.nodes], links: [...add.links, ...graph.links] },
+          () => pv === pathVersion.current,
+        );
+      }
       return true;
     } catch (e) {
       if (pathRequest.current === request) setError(e.message);
@@ -656,6 +710,21 @@ export default function App() {
                 <div className="settings-meta">
                   active: <span className="mono">{effRpc ? hostOf(effRpc) : 'server default'}</span>
                 </div>
+                <div className="settings-title" style={{ marginTop: 12 }}>CoinGecko API key</div>
+                <input
+                  className="settings-input"
+                  type="password"
+                  placeholder="paste your CoinGecko key"
+                  value={cgKey}
+                  onChange={(e) => updateCg(e.target.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <div className="settings-meta">
+                  {cgKey.trim()
+                    ? 'USD values · wallet PnL · top holders'
+                    : 'optional — unlocks USD values, wallet PnL and top holders'}
+                </div>
               </div>
             )}
           </div>}
@@ -796,6 +865,7 @@ export default function App() {
                 center={center}
                 centerName={flatFlow?.centerName}
                 data={flatFlow}
+                market={market}
                 loading={loading}
                 pending={pending}
                 onRecenter={recenter}
@@ -875,6 +945,7 @@ export default function App() {
               expanded={openedPath.includes(selectedId)}
               expanding={expandingPath}
               rpcUrl={rpcParam}
+              market={market}
             />
           )}
         </>

@@ -727,6 +727,51 @@ body {
   text-overflow: ellipsis;
 }
 
+/* -------- CoinGecko market enrichment adornments -------- */
+.fn-pnl {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fw-pnl {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.fn-usd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--accent-2);
+}
+
+.fn-market {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.market-real { color: var(--muted); }
+.market-tokens { color: var(--muted); }
+
+.market-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.market-block .section-label { margin: 0; }
+
+.fn-pnl.up, .fw-pnl.up, .stat-v.up, .market-unreal.up { color: #34d399; }
+.fn-pnl.down, .fw-pnl.down, .stat-v.down, .market-unreal.down { color: #f87171; }
+.fn-pnl.flat, .fw-pnl.flat, .stat-v.flat, .market-unreal.flat { color: var(--muted); }
+
 .flow-loading {
   position: absolute;
   inset: 0;

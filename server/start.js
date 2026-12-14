@@ -60,7 +60,7 @@ export function createProductionServer(root = DIST) {
     res.setHeader('Content-Security-Policy', [
       "default-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
       "form-action 'self'", "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob: https://static.datapi.jup.ag https://cdn.dexscreener.com https://ipfs.io",
+      "img-src 'self' data: blob: https://static.datapi.jup.ag https://cdn.dexscreener.com https://ipfs.io https://assets.coingecko.com https://coin-images.coingecko.com",
     ].join('; '));
     const missing = () => res.writeHead(404).end();
     try {

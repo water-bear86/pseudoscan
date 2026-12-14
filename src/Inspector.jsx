@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { getAccount } from './api.js';
-import { short, solOf, fmtAmount } from './util.js';
+import { short, solOf, fmtAmount, fmtUsd, pnlClass } from './util.js';
 
 export default function Inspector({
-  node, neighbors, onClose, onCrawlHere, onPathTo, onExpand, onCollapse, expanded, expanding, rpcUrl,
+  node, neighbors, onClose, onCrawlHere, onPathTo, onExpand, onCollapse, expanded, expanding, rpcUrl, market,
 }) {
   const [acct, setAcct] = useState(null);
   const [err, setErr] = useState(null);
   const id = node?.id;
+  const pnl = id ? market?.wallets?.[id] : null;
 
   useEffect(() => {
     if (!id) return;
@@ -66,6 +67,36 @@ export default function Inspector({
                   <div className="bal-row" key={t.mint}>
                     <span className="muted small">{t.symbol || short(t.mint)}</span>
                     <span className="mono small">{fmtAmount(t.uiAmountString)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {node.kind === 'wallet' && pnl && (
+          <div className="market-block">
+            <div className="section-label">Market PnL</div>
+            <div className="bal-row">
+              <span className="stat-k">Realized</span>
+              <span className={'stat-v ' + pnlClass(pnl.realizedPnlUsd)}>{fmtUsd(pnl.realizedPnlUsd) || '—'}</span>
+            </div>
+            <div className="bal-row">
+              <span className="stat-k">Unrealized</span>
+              <span className={'stat-v ' + pnlClass(pnl.unrealizedPnlUsd)}>{fmtUsd(pnl.unrealizedPnlUsd) || '—'}</span>
+            </div>
+            <div className="bal-row">
+              <span className="stat-k">Net</span>
+              <span className={'stat-v ' + pnlClass(pnl.totalPnlUsd)}>{fmtUsd(pnl.totalPnlUsd) || '—'}</span>
+            </div>
+            {pnl.top?.length > 0 && (
+              <div className="market-tokens">
+                {pnl.top.map((t) => (
+                  <div className="bal-row" key={t.symbol}>
+                    <span className="muted small">{t.symbol}</span>
+                    <span className={'stat-v small ' + pnlClass(t.realizedPnlUsd)}>
+                      {fmtUsd(t.realizedPnlUsd) || '—'}
+                    </span>
                   </div>
                 ))}
               </div>

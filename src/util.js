@@ -13,3 +13,27 @@ export function fmtAmount(amount, decimals = 0) {
   if (n >= 1000) return n.toLocaleString(undefined, { maximumFractionDigits: 0 });
   return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
+
+// Compact USD. Returns null for a non-finite input so callers can hide a row
+// rather than print "$NaN". Never render a misleading "0" for missing data.
+export function fmtUsd(value) {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  const sign = n < 0 ? '-' : '';
+  const a = Math.abs(n);
+  const body =
+    a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' :
+    a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' :
+    a >= 1e3 ? (a / 1e3).toFixed(1) + 'k' :
+    a >= 100 ? a.toFixed(0) :
+    a >= 1 ? a.toFixed(2) :
+    a.toFixed(4);
+  return sign + '$' + body;
+}
+
+export function pnlClass(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n === 0) return 'flat';
+  return n > 0 ? 'up' : 'down';
+}
