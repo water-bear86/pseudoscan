@@ -772,6 +772,95 @@ body {
 .fn-pnl.down, .fw-pnl.down, .stat-v.down, .market-unreal.down { color: #f87171; }
 .fn-pnl.flat, .fw-pnl.flat, .stat-v.flat, .market-unreal.flat { color: var(--muted); }
 
+/* -------- Rug report: CoinGecko market context -------- */
+.rug-market h2 small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+
+.market-headline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 13px;
+  padding: 4px 0;
+}
+
+.market-symbol { font-weight: 700; }
+.market-price { color: var(--accent-2); }
+
+.rug-market .badge {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #34d399;
+  color: #34d399;
+}
+.rug-market .badge.warn { border-color: #fbbf24; color: #fbbf24; }
+
+.holder-concentration { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 2px; }
+
+.conc-line { font-size: 12px; color: var(--muted); }
+.conc-line strong { color: var(--text); }
+
+.dist-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.dist-seg { display: inline-block; height: 100%; background: linear-gradient(180deg, #7c5cff, #5b3df0); }
+.dist-seg:nth-child(2) { filter: brightness(0.85); }
+.dist-seg:nth-child(3) { filter: brightness(0.7); }
+.dist-seg:nth-child(4) { filter: brightness(0.55); }
+
+.holder-list { display: flex; flex-direction: column; gap: 2px; }
+
+.holder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  border-left: 3px solid transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.holder-row:hover { background: var(--surface); }
+.holder-row.flagged { border-left-color: #38bdf8; }
+
+.holder-rank { color: var(--muted); }
+.holder-addr { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.holder-flag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #38bdf8;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.holder-pct { color: var(--accent-2); }
+.holder-val { min-width: 72px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.creator-pnl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 6px 0;
+}
+.creator-pnl .stat-k { color: var(--muted); }
+
 .flow-loading {
   position: absolute;
   inset: 0;

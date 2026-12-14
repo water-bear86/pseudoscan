@@ -15,7 +15,7 @@ import {
   getNeighborsOf,
   enrich,
 } from './api.js';
-import { short, canon, idOf } from './util.js';
+import { short, canon, idOf, fmtUsd, pnlClass } from './util.js';
 
 import { withLabels, lookupNames, flowIds, withName } from './flight/labels.js';
 import { reachableBranches } from './flight/graph.js';
@@ -1031,6 +1031,11 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
       !accounts.some(account => account.address === id) &&
       (!verified || id !== creator),
   );
+  // Addresses with a known role in this launch, for the holder cross-match.
+  const rugRoles = {};
+  if (creator) rugRoles[creator] = 'creator';
+  if (indexedDev && indexedDev !== creator && !rugRoles[indexedDev]) rugRoles[indexedDev] = 'listed dev';
+  if (platformCreator && !rugRoles[platformCreator]) rugRoles[platformCreator] = 'platform';
   useEffect(() => {
     if (!verified) return;
     const controller = new AbortController();
@@ -1220,6 +1225,9 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
           </form>
         )}
       </section>
+      {verified && (
+        <RugMarket mint={mint} roles={rugRoles} originator={creator} onWallet={onWallet} />
+      )}
       {verified && <FundingTrace result={result} rpcUrl={rpcUrl} onWallet={onWallet} onTrace={onTrace} />}
       {verified && (
         <section className="rug-history">
@@ -1274,6 +1282,108 @@ function fundingAmount(lamports) {
   const digits = String(lamports).padStart(10, '0');
   const fraction = digits.slice(-9).replace(/0+$/, '');
   return digits.slice(0, -9) + (fraction ? '.' + fraction : '') + ' SOL';
+}
+
+// CoinGecko market context for a verified launch: current price/mcap, supply
+// concentration across the top holders, and a cross-match flagging which holder
+// wallets are also the launch's creator / listed dev / platform profile. This
+// is the "insider proof" — it turns a wallet graph finding into money on one
+// screen.
+function RugMarket({ mint, roles, originator, onWallet }) {
+  const [data, setData] = useState(null);
+  const addresses = Object.keys(roles);
+  useEffect(() => {
+    let alive = true;
+    setData(null);
+    enrich([mint], addresses)
+      .then((r) => alive && setData(r))
+      .catch(() => alive && setData({ tokens: {}, wallets: {} }));
+    return () => {
+      alive = false;
+    };
+  }, [mint, addresses.join('|')]);
+
+  const token = data?.tokens?.[mint];
+  const holders = token?.topHolders || [];
+  const concentrated = holders.reduce((sum, h) => sum + (h.percentage || 0), 0);
+  const creatorPnl = originator ? data?.wallets?.[originator] : null;
+  const dist = token?.distribution;
+
+  if (!token && !creatorPnl && !data) return null;
+
+  return (
+    <section className="rug-market" aria-label="Market context">
+      <h2>
+        Market context <small>CoinGecko</small>
+      </h2>
+      {data && !token && !creatorPnl && (
+        <div className="rug-note" role="status">This mint is not indexed on CoinGecko yet.</div>
+      )}
+      {token && (
+        <>
+          <div className="market-headline">
+            <span className="market-symbol">{token.symbol}</span>
+            {token.priceUsd != null && <span className="market-price">{fmtUsd(token.priceUsd)}</span>}
+            {token.marketCapUsd != null && <span>mcap {fmtUsd(token.marketCapUsd)}</span>}
+            {token.holdersCount != null && <span>{token.holdersCount.toLocaleString()} holders</span>}
+            {token.gtVerified && <span className="badge">GT verified</span>}
+            {token.isNsfw && <span className="badge warn">NSFW</span>}
+          </div>
+          {holders.length > 0 && (
+            <div className="holder-concentration">
+              <div className="conc-line">
+                Top {holders.length} wallets hold <strong>{concentrated.toFixed(1)}%</strong> of supply
+              </div>
+              {dist && (
+                <div className="dist-bar" aria-hidden="true">
+                  {[['top10', dist.top10], ['11-20', dist['11_20']], ['21-40', dist['21_40']], ['rest', dist.rest]]
+                    .filter(([, v]) => v != null)
+                    .map(([label, v]) => (
+                      <span className="dist-seg" key={label} style={{ width: v + '%' }} title={label + ' ' + v + '%'} />
+                    ))}
+                </div>
+              )}
+              <div className="holder-list">
+                {holders.slice(0, 10).map((h) => {
+                  const role = roles[h.address];
+                  return (
+                    <button
+                      type="button"
+                      className={'holder-row' + (role ? ' flagged' : '')}
+                      key={h.address}
+                      title={h.address}
+                      onClick={() => onWallet(h.address)}
+                    >
+                      <span className="holder-rank">#{h.rank}</span>
+                      <span className="holder-addr">{short(h.address)}</span>
+                      {role && <span className="holder-flag">{role}</span>}
+                      <span className="holder-pct">{h.percentage != null ? h.percentage.toFixed(1) + '%' : '—'}</span>
+                      <span className="holder-val">{fmtUsd(h.valueUsd) || ''}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {creatorPnl && (
+        <div className="creator-pnl">
+          <span className="stat-k">{roles[originator] || 'creator'} PnL</span>
+          {creatorPnl.realizedPnlUsd != null && (
+            <span className={'stat-v ' + pnlClass(creatorPnl.realizedPnlUsd)}>
+              realized {fmtUsd(creatorPnl.realizedPnlUsd)}
+            </span>
+          )}
+          {creatorPnl.unrealizedPnlUsd != null && (
+            <span className={'stat-v ' + pnlClass(creatorPnl.unrealizedPnlUsd)}>
+              unrealized {fmtUsd(creatorPnl.unrealizedPnlUsd)}
+            </span>
+          )}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
