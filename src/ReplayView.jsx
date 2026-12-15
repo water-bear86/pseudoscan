@@ -3,7 +3,7 @@ import { getReplay, getReplayFunding } from './api.js';
 import { short } from './util.js';
 import {
   atTime, buyersSnapshot, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot,
-  MINIMUM_BUYS, previousBuy, replayPath, snapshot, timeline,
+  MINIMUM_BUYS, previousBuy, replayPath, snapshot, timeline, withDepth,
 } from './replay/model.js';
 import { WalletActions } from './WalletActions.jsx';
 import { createScene } from './flight/scene.js';
@@ -111,6 +111,7 @@ function BuyerFilter({ view, minimum, onChange }) {
       <div className="rp-impact">
         <span><b>{countText(view.count)}</b>{hidden > 0 && ' of ' + countText(view.total)}{' '}
           {view.total === 1 ? 'buyer' : 'buyers'}</span>
+        <TradeKey />
         {hidden > 0
           ? <span>{countText(hidden)} hidden · <strong>{dollars(view.excludedUsd)}</strong> spent</span>
           : <span>{countText(view.buys)} {view.buys === 1 ? 'buy' : 'buys'} · {dollars(view.usd)}</span>}
@@ -143,6 +144,15 @@ function TradeKey() {
   );
 }
 
+function depthText({ activeSeconds, soldFraction }) {
+  if (!activeSeconds) return 'No trades yet';
+  const reduction = soldFraction == null ? 'Position unknown'
+    : soldFraction === 0 ? 'At peak'
+    : soldFraction === 1 ? 'Estimated exit'
+    : (soldFraction < 0.01 ? '<1' : soldFraction > 0.99 ? '>99' : Math.round(soldFraction * 100)) + '% below peak';
+  return reduction + ' · ' + countText(activeSeconds) + (activeSeconds === 1 ? ' active second' : ' active seconds');
+}
+
 function walletMetric(view, node) {
   if (view.mode === 'holdings') return positionLabel(node);
   if (view.mode === 'buyers') return node.buys + (node.buys === 1 ? ' buy' : ' buys') + ' · ' + dollars(node.usd);
@@ -163,7 +173,7 @@ function useSharedFunding(mint, view, firstBuys, memory) {
   const [error, setError] = useState('');
   const request = useRef(null);
   useEffect(() => () => request.current?.abort(), []);
-  const active = open && view.mode === 'holdings';
+  const active = open && view.mode !== 'activity';
   const targets = useMemo(() => fundingTargets(view, firstBuys), [view, firstBuys]);
   const snapshot = useMemo(() => fundingSnapshot(targets, report), [targets, report]);
   const focused = snapshot.groups.find((g) => g.address === source);
@@ -193,12 +203,12 @@ function useSharedFunding(mint, view, firstBuys, memory) {
   }
   function toggle() {
     setOpen(!open);
-    if (!open && !report && !error) scan();
+    if (!open && (!report || snapshot.missing > 0) && !error) scan();
   }
   return { active, toggle, snapshot, progress, error, scan, shown, focused, setSource, report };
 }
 
-function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace }) {
+function FundingPanel({ funding, buyers, onInspect, onSelect, onClose, onWallet, onTrace }) {
   const { snapshot, progress, error, scan, focused, report } = funding;
   const { groups, checked, total, limited, missing, failed } = snapshot;
   const direct = groups.filter((g) => !g.service);
@@ -211,7 +221,7 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
         {g.service || <code>{short(g.address)}</code>}
         {g.batch && <small>Batch payout</small>}
       </span>
-      <span>{g.payments.length} holders ›</span>
+      <span>{g.payments.length} {buyers ? 'buyers' : 'holders'} ›</span>
     </button>
   );
   return (
@@ -243,12 +253,14 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
             {limited > 0 && <span>{limited} partial checks</span>}
           </div>
         )}
+        {buyers && <p className="rp-scope">Checks up to 100 buyers by qualifying spend, including those who sold.</p>}
         <details className="rp-method">
           <summary>How funding is checked</summary>
+          Higher purple markers have more verified recipients.
           Up to 40 incoming transfers per wallet, before its first loaded buy.
           Only signed direct payments of at least 0.001 SOL count.
           Partial checks mean history or receipts were capped or unavailable.
-          The scan checks up to 120 receipts, prioritizing recent, larger payments to distinct holders.
+          The scan checks up to 120 receipts, prioritizing recent, larger payments to distinct wallets.
         </details>
         {focused ? (
           <>
@@ -260,7 +272,7 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
               {focused.batch && <small>Includes a multi-recipient payment.</small>}
               {focused.service && <small>Service customers may be unrelated.</small>}
             </div>
-            <div className="rp-payment-label">Latest verified payment per holder · UTC</div>
+            <div className="rp-payment-label">Latest payment per {buyers ? 'buyer' : 'holder'} · UTC</div>
             {focused.payments.map((payment) => (
               <div className="rp-payment" key={payment.to}>
                 <button title={payment.to} onClick={() => onSelect(payment.to)}>
@@ -278,7 +290,7 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
           </>
         ) : (
           <>
-            {total < 2 ? <p>Move to a second with at least two open positions.</p>
+            {total < 2 ? <p>{buyers ? 'Show at least two buyers to scan for shared funders.' : 'Move to a second with at least two open positions.'}</p>
               : report && !groups.length && !progress && checked > 0 && (
                 <p>No shared sender verified among the wallets checked at this second.</p>
               )}
@@ -323,18 +335,30 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
   const [hover, setHover] = useState(null);
   const [orbit, setOrbit] = useState(memory.current.orbit ?? true);
   const [labels, setLabels] = useState(memory.current.labels ?? true);
-  const [spread, setSpread] = useState(memory.current.spread ?? 0.72);
+  const [spread, setSpread] = useState(memory.current.spread ?? 0.84);
+  const [side, setSide] = useState(memory.current.sideView ?? false);
+  const scale = useRef(null);
+  const showExit = !holdings || view.nodes.some(n => n.soldFraction === 1);
   const [hint, setHint] = useState(!memory.current.explored);
   useEffect(() => {
-    Object.assign(memory.current, { orbit, labels, spread });
-  }, [memory, orbit, labels, spread]);
+    Object.assign(memory.current, { orbit, labels, spread, sideView: side });
+  }, [memory, orbit, labels, spread, side]);
   useEffect(() => {
     if (!hint) return;
     const timer = setTimeout(() => setHint(false), 6000);
     return () => clearTimeout(timer);
   }, [hint, orbit]);
+  function preset(next) {
+    setSide(next);
+    setHint(false);
+    if (next && spread < 0.42) setSpread(0.84);
+    scene.current?.home(next);
+  }
   useEffect(() => {
-    resetRef.current = () => scene.current?.home();
+    resetRef.current = () => {
+      setSide(false);
+      scene.current?.home();
+    };
     return () => { resetRef.current = null; };
   }, [resetRef]);
   const [failed, setFailed] = useState(false);
@@ -396,6 +420,25 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
   useEffect(() => {
     scene.current?.set({ orbit, labels, focus });
   }, [orbit, labels, focus, failed]);
+  // Project the depth key through the actual camera, including zoom and pan.
+  useEffect(() => {
+    if (!side || failed) return;
+    const guide = scale.current;
+    const marks = Array.from(guide.children);
+    return scene.current?.watchMap((camera, pose, _, __, depth) => {
+      const point = camera.position.clone();
+      const height = guide.clientHeight;
+      let last = -Infinity;
+      for (const mark of marks) {
+        point.set(0, 0, Number(mark.dataset.z) * depth).project(camera);
+        const y = (1 - point.y) * height / 2;
+        mark.hidden = pose.pitch > -1.26 || y < 45 || y > height - 9 || y - last < 16;
+        if (mark.hidden) continue;
+        mark.style.top = y + 'px';
+        last = y;
+      }
+    });
+  }, [side, failed, model.root, active, showExit]);
   const node = view.nodes.find((n) => n.address === (hover || focus));
   const source = shown?.find((g) => g.address === (hover || focus));
   const first = arrivals.get(node?.address)?.time;
@@ -424,14 +467,15 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
             title="Filter buying wallets by minimum purchase size">Buyers</button>
         </div>
         <button className="rp-funder-toggle" aria-pressed={active} onClick={onToggle}
-          title="Check which visible holders received SOL from the same sender before buying">
+          title={buyers ? 'Check up to 100 buyers by qualifying spend for direct SOL payments from the same sender'
+            : 'Check which visible holders received SOL from the same sender before buying'}>
           <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <path d="M10 6v4m-6 4v-2q0-2 2-2h8q2 0 2 2v2" />
             <circle cx="10" cy="4" r="2.5" /><circle cx="4" cy="16" r="2.5" /><circle cx="16" cy="16" r="2.5" />
           </svg>
           Shared funders
         </button>
-        {!holdings && <span className="rp-window">{buyers ? <TradeKey /> : 'Last 60 seconds'}</span>}
+        {!holdings && !buyers && <span className="rp-window">Last 60 seconds</span>}
       </div>
       {failed ? (
         <div className="rp-fallback" role="status">
@@ -440,11 +484,15 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
         </div>
       ) : (
         <div className="rp-camera">
-          <label title="Adjust the depth of the wallet graph">
+          <label title="Separate the layers. More active seconds move a wallet farther from the disc.">
             Depth
             <input type="range" aria-label="Trade graph depth" min={0} max={1} step={0.01}
               value={spread} onChange={(e) => setSpread(Number(e.target.value))} />
           </label>
+          <button className="rp-side" aria-pressed={side} onClick={() => preset(!side)}
+            title={side ? 'Return to the disc' : 'View funders above the disc and estimated sales below'}>
+            {side ? 'Disc' : 'Side'}
+          </button>
           <button aria-pressed={orbit} title={orbit ? 'Dragging orbits the graph. Switch to pan' : 'Dragging pans the graph. Switch to orbit'}
             onClick={() => { setOrbit(!orbit); setHint(true); }}>
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -458,7 +506,7 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
             className="rp-reset"
             aria-label="Reset camera"
             title="Reset camera"
-            onClick={() => scene.current?.home()}
+            onClick={() => preset(false)}
           >
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
               stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
@@ -468,7 +516,20 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
           </button>
         </div>
       )}
-      {!failed && hint && !focus && !node && !active && !!view.count && (
+      {side && !failed && (
+        <div className="rp-depth-scale" ref={scale} aria-hidden="true">
+          {active && <span data-z="82" className="rp-lines" hidden>Funders</span>}
+          <span data-z="14" hidden>Holding</span>
+          <span data-z="-43" hidden>Reduced</span>
+          {showExit && <span data-z="-102" hidden>Est. exit</span>}
+        </div>
+      )}
+      {!failed && buyers && !node && <div className="rp-mobile-key"><TradeKey /></div>}
+      {!failed && side && !node && !!view.count && <div className="rp-hint rp-depth-hint">
+        {active ? 'Higher funders paid more wallets · Select a source for receipts'
+          : 'More trading seconds add depth · Wallets below the disc have sold down from peak'}
+      </div>}
+      {!failed && !side && hint && !focus && !node && !active && !!view.count && (
         <div className="rp-hint" aria-hidden="true" key={String(orbit)}>
           Drag to {orbit ? 'orbit' : 'pan'} · <span>Scroll to zoom · Click</span><span>Pinch to zoom · Tap</span> to inspect
         </div>
@@ -478,6 +539,7 @@ function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode,
           <code>{short(node.address)}</code>
           {first <= view.time && <span>First buy {clock(first)}</span>}
           <span className={node.side}>{buyers && sideText(node.side) + ' · '}{walletMetric(view, node)}</span>
+          <span className="rp-depth-stat">{depthText(node)}</span>
         </div>
       )}
       {!failed && !view.count && !selected && (
@@ -507,7 +569,7 @@ function WalletList({ view, frame, onSelect, grouped, hovered, preview }) {
         <time>{clock(frame.time)} UTC</time>
       </div>
       <p className="rp-estimate">
-        {buyers ? 'Earlier buyers sit closer to the mint. Size shows qualifying spend. Colour follows the latest trade, even after a sale.'
+        {buyers ? 'Earlier buyers sit closer to the mint. Size shows qualifying spend. Colour follows the latest trade.'
           : 'Earlier buyers sit closer to the mint. Estimates use loaded swaps and exclude opening balances and transfers.'}
       </p>
       <div className="rp-cols rp-rank">
@@ -579,7 +641,8 @@ function TradeList({ view, rows, firstBuy, selected, onSelect, onTrace, onWallet
             {firstBuy <= frame.time ? 'First buy ' + (date(firstBuy) !== date(frame.time) ? date(firstBuy) + ' ' : '') + clock(firstBuy) + ' UTC' : 'No buy observed yet'}
             {pin.side && <> · <span className={pin.side}>{sideText(pin.side)}</span></>}
           </small>}
-          {view.mode === 'holdings' && <small>Estimates exclude opening balances and transfers.</small>}
+          {pin && <small>{depthText(pin)}</small>}
+          {pin && <small>Position estimates use loaded swaps only. Peak resets after an exit.</small>}
           <WalletActions address={selected} onWallet={onWallet} />
           <small>{view.mode === 'buyers' ? 'All swaps through ' + clock(frame.time) + ' UTC' : 'All loaded swaps · supply held unknown'}</small>
         </div>
@@ -657,9 +720,10 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
   const pin = members && !members.has(wallet) ? null : wallet;
   const prior = useMemo(() => members ? previousBuy(frames, index, members) : -1, [frames, index, members]);
   const view = useMemo(() => {
-    if (buyers) return buyersSnapshot(frames, index, members, minimum);
-    if (holdings) return holdingsSnapshot(frames, positions, index, members, pin);
-    return snapshot(frames, index, members, pin);
+    const current = buyers ? buyersSnapshot(frames, index, members, minimum)
+      : holdings ? holdingsSnapshot(frames, positions, index, members, pin)
+      : snapshot(frames, index, members, pin);
+    return withDepth(current, positions, index);
   }, [buyers, minimum, holdings, frames, positions, index, members, pin]);
   const selected = buyers && pin && !view.nodes.some(n => n.address === pin) ? null : pin;
   const funding = useSharedFunding(data.mint, view, firstBuys, memory);
@@ -961,7 +1025,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
         </button>
         <div id="rp-details">
           {funding.active ? (
-            <FundingPanel funding={funding} onInspect={inspectSource}
+            <FundingPanel funding={funding} buyers={buyers} onInspect={inspectSource}
               onClose={toggleFunding} onSelect={openHolder} onWallet={onWallet} onTrace={trace} />
           ) : (holdings || buyers) && !selected ? (
             <WalletList view={view} frame={frame} onSelect={select} grouped={!!members}

@@ -115,6 +115,7 @@ export function createCameraRig(camera) {
   let angle = 0,
     tilt = 0,
     distance = 0,
+    replay = false,
     spreadable = false;
   const tangent = () => Math.tan((camera.fov * Math.PI) / 360);
   const baseDistance = () => {
@@ -136,7 +137,8 @@ export function createCameraRig(camera) {
     // Save the rendered pose, including a partially eased move. Restoring
     // as a held view prevents replaying the approach on the return trip.
     snapshot() {
-      if (!distance) return null;
+      // A Replay scene may remount before its first animation frame.
+      if (!distance) return replay ? { pan: x, elevation: y, yaw, pitch, zoom } : null;
       return { pan: look.x, elevation: look.y, yaw: angle, pitch: tilt, zoom: baseDistance() / distance };
     },
     restore(state, pose, adjustable) {
@@ -158,14 +160,24 @@ export function createCameraRig(camera) {
     orbit(dx, dy) {
       yaw -= dx * 0.006;
       yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
-      pitch = clamp(pitch + dy * 0.005, -1.18, 1.18);
+      const limit = replay ? 1.5 : 1.18;
+      pitch = clamp(pitch + dy * 0.005, -limit, limit);
     },
     zoomBy(factor) {
       // A held overview can be wider than the normal zoom limits.
       zoom = clamp(zoom * factor, Math.min(zoom, 0.38), 3.8);
     },
     reset() {
+      replay = false;
       yaw = pitch = 0;
+      zoom = 1;
+      if (mode) mode = 'reset';
+    },
+    replayView(side) {
+      replay = true;
+      // Let the view transition handle centering without a second pan ease.
+      x = y = yaw = 0;
+      pitch = side ? -1.47 : -0.24;
       zoom = 1;
       if (mode) mode = 'reset';
     },

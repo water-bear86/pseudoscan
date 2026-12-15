@@ -56,9 +56,9 @@ export async function getNames(addresses) {
   }
 }
 
-export async function resolveName(name) {
+export async function resolveName(name, signal) {
   try {
-    const r = await fetch(`/api/resolve/${encodeURIComponent(name)}`);
+    const r = await fetch(`/api/resolve/${encodeURIComponent(name)}`, { signal });
     if (!r.ok) return null;
     const j = await r.json();
     return j.address || null;
@@ -69,14 +69,43 @@ export async function resolveName(name) {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runJob(endpoint, body, onProgress, signal) {
-  const { jobId } = await post(endpoint, body, signal);
+async function pollJob(jobId, onProgress, signal) {
   while (true) {
     await sleep(600);
+    signal?.throwIfAborted();
     const j = await getJob(jobId, signal);
+    signal?.throwIfAborted();
     if (onProgress && j.progress) onProgress(j.progress);
     if (j.status === 'done') return j.result;
     if (j.status === 'error') throw new Error(j.error || 'job failed');
+  }
+}
+
+export async function runJob(endpoint, body, onProgress, signal) {
+  const { jobId } = await post(endpoint, body, signal);
+  return pollJob(jobId, onProgress, signal);
+}
+
+export async function findLink(from, to, rpcUrl, onProgress, signal) {
+  signal.throwIfAborted();
+  // Even a Stop during creation needs the returned ID to release the server job.
+  const { jobId } = await post('/api/path', { from, to, auto: true, rpcUrl });
+  const stop = () => {
+    fetch('/api/job/' + encodeURIComponent(jobId), { method: 'DELETE', keepalive: true })
+      .catch(() => {}); // The server also expires abandoned searches.
+  };
+  if (signal.aborted) {
+    stop();
+    signal.throwIfAborted();
+  }
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    return await pollJob(jobId, onProgress, signal);
+  } catch (error) {
+    if (!signal.aborted) stop();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', stop);
   }
 }
 

@@ -446,6 +446,7 @@ export function createScene(el, handlers) {
   let builtModel,
     builtExpanded,
     spreadTarget = null,
+    currentSpread = 1,
     updateMap = null,
     buyerProjection = null,
     buyerPoints = null;
@@ -460,7 +461,11 @@ export function createScene(el, handlers) {
     // selection and in-flight particle alive while the control is moving.
     if (sameGraph && sameMode) return;
     if (!adjustable) group.scale.setScalar(1);
-    else if (!sameMode || model.root !== builtModel?.root) spreadScale(target, group.scale);
+    else if (!sameMode || model.root !== builtModel?.root) {
+      currentSpread = target;
+      spreadScale(target, group.scale);
+    }
+    if (model.tradeReplay && model.root !== builtModel?.root) rig.replayView(false);
     if (model.tradeReplay && (model.root !== builtModel?.root || model.tradeTime !== builtModel?.tradeTime))
       tradeStart = time;
     builtModel = model;
@@ -717,7 +722,7 @@ export function createScene(el, handlers) {
       0.88,
     );
     cursor = glow(group, [{ p: zero, color: '#ffffff', size: 46 }], beacon, 6);
-    for (const n of model.buyers ? [] : points) {
+    for (const n of model.buyers ? points.filter(n => n.fundingSource) : points) {
       if (tracing && n.home) {
         const marker = document.createElement('div');
         marker.className = 'map-mark home trace-origin';
@@ -767,7 +772,7 @@ export function createScene(el, handlers) {
       n.marker = marker;
       tags.append(marker);
     }
-    if (!model.buyers) updateContrast();
+    if (!model.buyers || model.showingFunds) updateContrast();
     tagEls = Array.from({ length: model.buyers ? 5 : 19 }, () => {
       const tag = document.createElement('div');
       tag.className = 'map-tag';
@@ -941,6 +946,7 @@ export function createScene(el, handlers) {
             ? [below, right, above, left]
             : [right, left, below, above]
           : [below, above];
+      if (n === mint && camera.matrixWorld.elements[9] < -0.9) options.reverse();
       const ranked = n.tradeRank != null && !active;
       if (ranked) {
         // Prefer the outer edge of the cluster when a label would cover a dot.
@@ -1002,10 +1008,11 @@ export function createScene(el, handlers) {
     prev = ts;
     if (!state.reduced) time += dt;
     handlers.tick(dt);
-    if (spreadTarget !== null && group.scale.z !== spreadTarget) {
+    if (spreadTarget !== null && currentSpread !== spreadTarget) {
       const instant = state.reduced || state.tour !== null;
-      const spread = instant ? spreadTarget : T.MathUtils.damp(group.scale.z, spreadTarget, 18, dt);
-      spreadScale(Math.abs(spread - spreadTarget) < 0.001 ? spreadTarget : spread, group.scale);
+      const spread = instant ? spreadTarget : T.MathUtils.damp(currentSpread, spreadTarget, 18, dt);
+      currentSpread = Math.abs(spread - spreadTarget) < 0.001 ? spreadTarget : spread;
+      spreadScale(currentSpread, group.scale);
     }
     // Reserve space in the overview so opening a lead keeps the receipt fixed.
     rig.update({
@@ -1016,6 +1023,12 @@ export function createScene(el, handlers) {
       route,
       graphScale: spreadTarget === null ? null : group.scale,
     });
+    if (builtModel.tradeReplay) {
+      // Expand the layers as the camera approaches the edge of the disc.
+      // The same transform drives rendering, funding lines and hit testing.
+      const tilt = Math.abs(camera.matrixWorld.elements[9]);
+      group.scale.z = currentSpread * (1 + 0.42 * T.MathUtils.smoothstep(tilt, 0.8, 1));
+    }
     updateMap?.();
     dust.position.x = camera.position.x * 0.82;
     const size = (height * px) / (2 * Math.tan((camera.fov * Math.PI) / 360));
@@ -1150,8 +1163,12 @@ export function createScene(el, handlers) {
     renderer.render(scene, camera);
   }
 
+  const manual = () => {
+    if (builtModel?.tradeReplay) rig.hold(state);
+    handlers.manual();
+  };
   const pointers = graphPointers({
-    state, hit, hovered, manual: handlers.manual, select: handlers.select,
+    state, hit, hovered, manual, select: handlers.select,
     orbit: rig.orbit, zoom: rig.zoomBy,
     pan(dx, dy) {
       const factor =
@@ -1169,7 +1186,7 @@ export function createScene(el, handlers) {
   });
   const wheel = (e) => {
     e.preventDefault();
-    handlers.manual();
+    manual();
     if (Math.abs(e.deltaX) > Math.abs(e.deltaY))
       state.pan = clamp(state.pan + e.deltaX * 0.5, min * STEP - 40, max * STEP + 40);
     else rig.zoomBy(Math.exp(-e.deltaY * 0.0013));
@@ -1213,7 +1230,7 @@ export function createScene(el, handlers) {
         scale = group.scale.y;
         aspect = camera.aspect;
         focus = state.focus;
-        draw(camera, rig.snapshot(), scale, focus);
+        draw(camera, rig.snapshot(), scale, focus, group.scale.z);
       };
       updateMap = refresh;
       return () => { if (updateMap === refresh) updateMap = null; };
@@ -1231,15 +1248,19 @@ export function createScene(el, handlers) {
         updateContrast();
       }
     },
-    home() {
-      rig.reset();
+    home(side = false) {
+      if (builtModel?.tradeReplay) rig.replayView(side === true);
+      else rig.reset();
       state.pan = 0;
       state.elevation = 0;
     },
     hold() {
       rig.hold(state);
     },
-    zoom: rig.zoomBy,
+    zoom(factor) {
+      if (builtModel?.tradeReplay) rig.hold(state);
+      rig.zoomBy(factor);
+    },
     go(layer) {
       state.pan = layer * STEP;
       state.elevation = 0;

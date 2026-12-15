@@ -318,9 +318,18 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
     }
     if (hosted && req.headers['sec-fetch-site'] === 'cross-site')
       return json(res, 403, { error: 'Open this search on PSEUDO.' });
-    if (p.startsWith('/api/job/') && req.method === 'GET') {
-      const job = jobs.get(p.slice('/api/job/'.length));
-      if (!job) return json(res, 404, { error: 'job not found' });
+    if (p.startsWith('/api/job/') && (req.method === 'GET' || req.method === 'DELETE')) {
+      const record = jobs.get(p.slice('/api/job/'.length));
+      if (!record) return json(res, 404, { error: 'job not found' });
+      const { job, controller, idle } = record;
+      res.setHeader('Cache-Control', 'no-store');
+      if (req.method === 'DELETE') {
+        if (!controller) return json(res, 405, { error: 'Only link searches can be stopped.' });
+        if (job.status !== 'running') return json(res, 200, { status: job.status });
+        controller.abort();
+        return json(res, 200, { status: 'stopped' });
+      }
+      if (job.status === 'running' && !controller?.signal.aborted) idle?.refresh();
       return json(res, 200, job);
     }
     if (active >= 20 || (hosted && !allow(req, p))) return busy(res);
@@ -431,11 +440,13 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
 
       if (req.method === 'POST' && (fundingScan || p === '/api/crawl' || p === '/api/path')) {
         const scanning = p === '/api/crawl';
-        const { address, from, to, depth = 1, maxDepth = 2, maxNodes = 300 } = params;
+        const linking = p === '/api/path';
+        const { address, from, to, depth = 1, auto = false, maxDepth = 2, maxNodes = 300 } = params;
         if (fundingScan) {
           if (!validReplayFunding(params))
             return json(res, 400, { error: 'Provide a mint and 2–100 unique wallets with first buy times in Unix seconds.' });
         } else if ((scanning ? !isAddress(address) : !isAddress(from) || !isAddress(to)) ||
+            (linking && (typeof auto !== 'boolean' || (auto && params.maxDepth !== undefined))) ||
             ![1, 2, 3].includes(scanning ? depth : maxDepth) ||
             !Number.isInteger(maxNodes) || maxNodes < 1 || maxNodes > 300)
           return json(res, 400, { error: 'Invalid search parameters.' });
@@ -443,13 +454,17 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
         if (fundingScan && (scanningFunding || (hosted && !allowScan(req, p)))) return busy(res);
         const id = randomUUID();
         const job = { status: 'running', progress: {}, result: null, error: null };
-        jobs.set(id, job);
+        // The opaque job ID also authorizes stopping this one link search.
+        // Release abandoned searches even if the tab closes before DELETE.
+        const controller = linking ? new AbortController() : null;
+        const idle = linking && auto ? setTimeout(() => controller.abort(), 30_000).unref() : null;
+        jobs.set(id, { job, controller, idle });
         runningJobs++;
         if (fundingScan) scanningFunding = true;
         const fn = fundingScan ? replayFunding : scanning ? crawl : findPath;
         const onProgress = pg => Object.assign(job.progress, pg);
         fn(fundingScan ? { holders: params.holders, onProgress } :
-          { address, from, to, depth, maxDepth, maxNodes, rpcUrl, onProgress })
+          { address, from, to, depth, auto, maxDepth, maxNodes, rpcUrl, onProgress, signal: controller?.signal })
           .then((result) => {
             job.status = 'done';
             job.result = result;
@@ -460,6 +475,7 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
               ? error.message : 'The graph search failed. Please try again.';
           })
           .finally(() => {
+            clearTimeout(idle);
             runningJobs--;
             if (fundingScan) scanningFunding = false;
             setTimeout(() => jobs.delete(id), 120_000).unref();

@@ -2,6 +2,7 @@
 // so the app can point at a private RPC (Helius/QuickNode/Triton) at runtime.
 
 import { existsSync, readFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSignature } from './transfers.js';
@@ -32,19 +33,30 @@ let lastStart = 0;
 let active = 0;
 const waiters = [];
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function acquire() {
+async function acquire(signal) {
   if (active < CONCURRENCY) {
     active++;
     return;
   }
-  await new Promise((r) => waiters.push(r));
-  active++;
+  await new Promise((resolve, reject) => {
+    const ready = () => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    };
+    const cancel = () => {
+      waiters.splice(waiters.indexOf(ready), 1);
+      reject(signal.reason);
+    };
+    waiters.push(ready);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
 }
 function release() {
-  active--;
-  if (waiters.length) waiters.shift()();
+  // Pass this slot directly to the next caller without allowing a new
+  // request to claim it while the waiting promise resumes.
+  const ready = waiters.shift();
+  if (ready) ready();
+  else active--;
 }
 
 const RETRYABLE = new Set([429, -32005, -32001, -32429, -32007, -32603]);
@@ -52,12 +64,13 @@ const RETRYABLE = new Set([429, -32005, -32001, -32429, -32007, -32603]);
 export async function rpc(method, params, baseUrl = DEFAULT_RPC_URL, { signal } = {}) {
   signal ??= AbortSignal.timeout(20_000);
   signal?.throwIfAborted();
-  await acquire();
+  await acquire(signal);
   try {
+    signal.throwIfAborted();
     const now = Date.now();
     const wait = Math.max(0, MIN_GAP - (now - lastStart));
     lastStart = now + wait;
-    if (wait) await sleep(wait);
+    if (wait) await sleep(wait, undefined, { signal });
 
     for (let attempt = 0; attempt < 5; attempt++) {
       signal?.throwIfAborted();
@@ -70,7 +83,7 @@ export async function rpc(method, params, baseUrl = DEFAULT_RPC_URL, { signal } 
       });
       if (!res.ok) {
         if (res.status === 429 || res.status >= 500) {
-          await sleep(600 * (attempt + 1));
+          await sleep(600 * (attempt + 1), undefined, { signal });
           continue;
         }
         throw new Error(`HTTP ${res.status} from RPC`);
@@ -79,7 +92,7 @@ export async function rpc(method, params, baseUrl = DEFAULT_RPC_URL, { signal } 
       if (json.error) {
         const code = json.error.code;
         if (RETRYABLE.has(code)) {
-          await sleep(600 * (attempt + 1));
+          await sleep(600 * (attempt + 1), undefined, { signal });
           continue;
         }
         if (code === -32601) throw new Error(`${method} not supported by RPC`);
@@ -116,13 +129,24 @@ function rememberPage(txs) {
   }
 }
 
-export async function getSignaturesForAddress(address, limit = 15, baseUrl) {
+// A search may outlive many individual calls. Keep both deadlines, and never
+// turn an explicit stop into an empty page followed by another RPC request.
+function readOptions({ signal }, ms = 20_000) {
+  const timeout = AbortSignal.timeout(ms);
+  return { signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
+}
+function unavailable({ signal, onPartial }) {
+  signal?.throwIfAborted();
+  onPartial?.();
+}
+
+export async function getSignaturesForAddress(address, limit = 15, baseUrl, opts = {}) {
   if (!baseUrl && limit <= 100 && new URL(DEFAULT_RPC_URL).hostname === 'mainnet.helius-rpc.com') {
     try {
       const page = await rpc('getTransactionsForAddress', [address, {
         transactionDetails: 'full', encoding: 'jsonParsed', maxSupportedTransactionVersion: 1,
         commitment: 'finalized', limit, sortOrder: 'desc',
-      }], undefined, { signal: AbortSignal.timeout(6000) });
+      }], undefined, readOptions(opts, 6000));
       if (Array.isArray(page?.data) && page.data.length <= limit &&
           page.data.every(tx => isSignature(tx?.transaction?.signatures?.[0]) &&
             Array.isArray(tx.transaction.message?.instructions) && tx.meta)) {
@@ -133,37 +157,45 @@ export async function getSignaturesForAddress(address, limit = 15, baseUrl) {
         }));
       }
     } catch {
+      opts.signal?.throwIfAborted();
       // Fall back to Solana's standard methods when full history is unavailable.
     }
   }
   try {
-    return await rpc('getSignaturesForAddress', [address, { limit }], baseUrl);
+    const rows = await rpc('getSignaturesForAddress', [address, { limit }], baseUrl, readOptions(opts));
+    if (Array.isArray(rows)) return rows;
   } catch {
-    return [];
+    // Report the history gap below.
   }
+  unavailable(opts);
+  return [];
 }
 
-export async function getTransactionParsed(signature, baseUrl) {
+export async function getTransactionParsed(signature, baseUrl, opts = {}) {
   if (!baseUrl && parsedPages.has(signature)) return parsedPages.get(signature).tx;
   try {
     return await rpc(
       'getTransaction',
       [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 }],
       baseUrl,
+      readOptions(opts),
     );
   } catch {
+    unavailable(opts);
     return null;
   }
 }
 
-export async function getTokenAccountsByOwner(owner, programId, baseUrl) {
+export async function getTokenAccountsByOwner(owner, programId, baseUrl, opts = {}) {
   try {
     return await rpc(
       'getTokenAccountsByOwner',
       [owner, { programId }, { encoding: 'jsonParsed' }],
       baseUrl,
+      readOptions(opts),
     );
   } catch {
+    unavailable(opts);
     return { value: [] };
   }
 }
@@ -176,14 +208,24 @@ export async function getBalance(address, baseUrl) {
   }
 }
 
-export async function getTransactions(signatures, baseUrl) {
-  return Promise.all(signatures.map((s) => getTransactionParsed(s, baseUrl)));
+export async function getTransactions(signatures, baseUrl, opts = {}) {
+  const read = s => getTransactionParsed(s, baseUrl, opts);
+  if (!opts.path) return Promise.all(signatures.map(read));
+  // Two wallets can be in flight. Leave capacity for other users if a
+  // provider falls back from parsed pages to individual receipt requests.
+  const rows = [];
+  for (let i = 0; i < signatures.length; i += 2) {
+    opts.signal?.throwIfAborted();
+    rows.push(...await Promise.all(signatures.slice(i, i + 2).map(read)));
+  }
+  return rows;
 }
 
-export async function getMultipleAccounts(addresses, baseUrl) {
+export async function getMultipleAccounts(addresses, baseUrl, opts = {}) {
   try {
-    return await rpc('getMultipleAccounts', [addresses, { encoding: 'base64' }], baseUrl);
+    return await rpc('getMultipleAccounts', [addresses, { encoding: 'base64' }], baseUrl, readOptions(opts));
   } catch {
+    unavailable(opts);
     return { value: [] };
   }
 }

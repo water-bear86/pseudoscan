@@ -84,7 +84,7 @@ function indexPositions(frames) {
     for (const { address, amount = 0, side } of frame.trades) {
       let wallet = wallets.get(address);
       if (!wallet) {
-        wallet = { address, units: 0n, decimals: 0, history: [] };
+        wallet = { address, units: 0n, decimals: 0, peak: 0, history: [] };
         wallets.set(address, wallet);
         positions.set(address, wallet.history);
       }
@@ -96,7 +96,17 @@ function indexPositions(frames) {
     for (const wallet of changed) {
       if (wallet.units < 0n) wallet.units = 0n;
       const amount = Number(`${wallet.units}e-${wallet.decimals}`);
-      wallet.history.push({ index, address: wallet.address, amount, side: frame.sides.get(wallet.address) });
+      // Track a peak for this open position only. Without an observed
+      // positive balance a sale cannot establish a full exit.
+      if (amount > 0) {
+        wallet.peak = wallet.history.at(-1)?.amount ? Math.max(wallet.peak, amount) : amount;
+      }
+      const soldFraction = !wallet.peak ? null : !amount ? 1
+        : Math.min(1 - Number.EPSILON, (wallet.peak - amount) / wallet.peak);
+      wallet.history.push({
+        index, address: wallet.address, amount, side: frame.sides.get(wallet.address),
+        activeSeconds: wallet.history.length + 1, soldFraction,
+      });
       maxPosition = Math.max(maxPosition, amount);
     }
     frame.maxPosition = maxPosition;
@@ -199,6 +209,20 @@ function positionAt(history, index) {
   return history[low];
 }
 
+// Depth always reflects the full loaded swap history through the cursor,
+// even for filtered Buyers, expired Activity pins and isolated groups.
+export function withDepth(view, positions, index) {
+  const nodes = view.nodes.map((node) => {
+    const current = positionAt(positions.get(node.address), index);
+    return {
+      ...node,
+      activeSeconds: current?.activeSeconds ?? 0,
+      soldFraction: current?.soldFraction ?? null,
+    };
+  });
+  return { ...view, nodes };
+}
+
 const outranks = (a, b) => a.amount > b.amount || (a.amount === b.amount && a.address < b.address);
 const HOLDINGS_LIMIT = 100;
 
@@ -236,10 +260,13 @@ export function holdingsSnapshot(frames, positions, index, group, selected) {
 }
 
 export function fundingTargets(view, firstBuys) {
-  if (view.mode !== 'holdings') return [];
-  return view.nodes
+  const buyers = view.mode === 'buyers';
+  if (view.mode !== 'holdings' && !buyers) return [];
+  // Buyers are already ordered by qualifying spend, including closed positions.
+  // The cutoff always precedes the first loaded buy, regardless of the floor.
+  return view.nodes.slice(0, HOLDINGS_LIMIT)
     .filter(({ address, rank, amount, pinned }) =>
-      !pinned && rank > 0 && rank <= HOLDINGS_LIMIT && amount > 0 && firstBuys.has(address))
+      !pinned && firstBuys.has(address) && (buyers || (rank > 0 && rank <= HOLDINGS_LIMIT && amount > 0)))
     .map(({ address }) => ({ address, before: firstBuys.get(address) }));
 }
 

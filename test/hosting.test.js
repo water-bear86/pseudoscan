@@ -277,6 +277,7 @@ test('hosted replay scans validate before RPC, expose job progress, and limit ex
   assert.equal(first.status, 200);
   const { jobId } = JSON.parse(first.body);
   try {
+    assert.equal((await send('/api/job/' + jobId, { method: 'DELETE' })).status, 405);
     assert.deepEqual((await job(jobId)).progress, { phase: 'history', checked: 0, total: 2 });
     assert.equal((await start()).status, 429);
   } finally {
@@ -296,4 +297,48 @@ test('hosted replay scans validate before RPC, expose job progress, and limit ex
   }
   assert.equal(calls, 4);
   assert.equal((await start()).status, 429);
+});
+
+test('hosted link jobs support progressive search and stop pending provider calls', { timeout: 5000 }, async t => {
+  const from = '1'.repeat(31) + 'A';
+  const to = '1'.repeat(31) + 'B';
+  const start = (changes = {}) => send('/api/path', {
+    method: 'POST', headers: { 'x-forwarded-for': '192.0.2.7' },
+    body: JSON.stringify({ from, to, auto: true, ...changes }),
+  });
+  const started = Promise.withResolvers();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, { signal }) => {
+    requests.push(signal);
+    started.resolve();
+    return new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  for (const invalid of [{ auto: 'yes' }, { maxDepth: 1 }, { maxNodes: 301 }, { auto: false, maxDepth: 0 }])
+    assert.equal((await start(invalid)).status, 400);
+  assert.equal(requests.length, 0);
+  const legacy = await start({ to: from, auto: undefined, maxDepth: 1 });
+  assert.equal(legacy.status, 200);
+  const old = await send('/api/job/' + JSON.parse(legacy.body).jobId);
+  assert.deepEqual(JSON.parse(old.body).result.path, [from]);
+
+  const response = await start();
+  assert.equal(response.status, 200);
+  const url = '/api/job/' + JSON.parse(response.body).jobId;
+  await started.promise;
+  const running = await send(url);
+  assert.equal(running.headers['cache-control'], 'no-store');
+  assert.deepEqual(JSON.parse(running.body).progress, {
+    walletsExplored: 0, explored: 0, nodes: 2, depth: 1, partial: false,
+  });
+  assert.doesNotMatch(running.body.toString(), /controller|private-test-key|secret-path|idle/);
+  assert.equal((await send(url, { method: 'DELETE', headers: crossSite })).status, 403);
+  const stopped = await send(url, { method: 'DELETE' });
+  assert.equal(JSON.parse(stopped.body).status, 'stopped');
+  const final = JSON.parse((await send(url)).body);
+  assert.equal(final.status, 'done');
+  assert.equal(final.result.reason, 'stopped');
+  assert.ok(requests.length <= 2 && requests.every(s => s.aborted));
+  assert.equal((await send('/api/job/missing', { method: 'DELETE' })).status, 404);
 });

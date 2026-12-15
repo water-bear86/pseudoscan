@@ -26,11 +26,11 @@ const SHALLOW_WALLET_SIG = 25;
 const SHALLOW_TOKEN_SIG = 12;
 const SHALLOW_MAX_TX = 40;
 
-async function signatureAddresses(address, baseUrl) {
+async function signatureAddresses(address, opts) {
   const out = [address];
   try {
     for (const prog of [TOKEN_PROGRAM, TOKEN_2022]) {
-      const res = await getTokenAccountsByOwner(address, prog, baseUrl);
+      const res = await getTokenAccountsByOwner(address, prog, opts.rpcUrl, opts);
       for (const a of res.value || []) {
         const amount = Number(
           a.account?.data?.parsed?.info?.tokenAmount?.amount || 0
@@ -41,7 +41,8 @@ async function signatureAddresses(address, baseUrl) {
       if (out.length - 1 >= MAX_TOKEN_ACCOUNTS) break;
     }
   } catch {
-    /* non-fatal */
+    opts.signal?.throwIfAborted();
+    opts.onPartial?.();
   }
   return out;
 }
@@ -50,12 +51,13 @@ async function signatureAddresses(address, baseUrl) {
  * Classify a batch of addresses as wallet | program | token | pda via one
  * batched getMultipleAccounts call (executable flag + owner).
  */
-async function classifyAccounts(addresses, baseUrl) {
+async function classifyAccounts(addresses, opts) {
   const out = new Map();
   for (let i = 0; i < addresses.length; i += 100) {
     const chunk = addresses.slice(i, i + 100);
-    const res = await getMultipleAccounts(chunk, baseUrl);
+    const res = await getMultipleAccounts(chunk, opts.rpcUrl, opts);
     const value = res?.value || [];
+    if (value.length !== chunk.length) opts.onPartial?.();
     value.forEach((acct, idx) => {
       const a = chunk[idx];
       let kind = 'wallet';
@@ -109,13 +111,13 @@ export async function getNeighbors(address, seenSigs, opts = {}) {
   const tSig = shallow ? SHALLOW_TOKEN_SIG : TOKEN_SIG_LIMIT;
   const maxTx = shallow ? SHALLOW_MAX_TX : MAX_TX_PER_NODE;
 
-  const addrs = await signatureAddresses(address, rpcUrl);
+  const addrs = await signatureAddresses(address, opts);
   const sigSet = new Set();
 
-  const walletSigs = await getSignaturesForAddress(address, wSig, rpcUrl);
+  const walletSigs = await getSignaturesForAddress(address, wSig, rpcUrl, opts);
   for (const s of walletSigs || []) sigSet.add(s.signature);
   for (const a of addrs.slice(1)) {
-    const sigs = await getSignaturesForAddress(a, tSig, rpcUrl);
+    const sigs = await getSignaturesForAddress(a, tSig, rpcUrl, opts);
     for (const s of sigs || []) sigSet.add(s.signature);
   }
 
@@ -123,16 +125,22 @@ export async function getNeighbors(address, seenSigs, opts = {}) {
   if (fresh.length > maxTx) fresh.length = maxTx;
   fresh.forEach((s) => seenSigs.add(s));
 
-  const txs = await getTransactions(fresh, rpcUrl);
+  const txs = await getTransactions(fresh, rpcUrl, opts);
+  opts.signal?.throwIfAborted();
   // A browser-supplied RPC cannot populate the shared mainnet evidence cache.
   if (!rpcUrl) observeLaunches(txs);
   const counts = new Map();
 
-  for (const tx of txs) {
+  for (const [index, tx] of txs.entries()) {
+    if (opts.path && (!tx || tx.transaction?.signatures?.[0] !== fresh[index])) {
+      opts.onPartial?.();
+      continue;
+    }
     if (!tx) continue;
     const blockTime = tx.blockTime || null;
     const sig = tx.transaction?.signatures?.[0] || null;
     for (const t of settledTransfers(tx)) {
+      if (opts.path && !(t.amount > 0)) continue;
       let other;
       let dir;
       if (t.from === address) {
@@ -188,9 +196,10 @@ export async function getNeighbors(address, seenSigs, opts = {}) {
   }
 
   const neighbors = [...counts.values()];
-  const info = await classifyAccounts(neighbors.map((n) => n.address), rpcUrl);
+  const info = await classifyAccounts(neighbors.map((n) => n.address), opts);
   for (const n of neighbors) {
-    const c = info.get(n.address) || { kind: 'wallet', label: null };
+    // Unavailable owner metadata must not turn a vault into a link between users.
+    const c = info.get(n.address) || { kind: opts.path ? 'unknown' : 'wallet', label: null };
     n.kind = c.kind;
     n.label = c.label;
   }

@@ -9,6 +9,7 @@ import {
   getTrace,
   getLaunch,
   searchTarget,
+  findLink,
   runJob,
   getNames,
   resolveName,
@@ -29,9 +30,24 @@ const loadingMessages = {
   wallet: 'Reading wallet transfers…',
   transaction: 'Reading transaction…',
   mint: 'Checking the token launch…',
-  path: 'Searching for a link…',
   replay: 'Reading pool trades from CoinGecko…',
 };
+
+function pathCoverage(result) {
+  const count = result.walletsExplored ?? result.explored ?? 0;
+  return `${count} wallet${count === 1 ? '' : 's'} checked${result.partial ? ' · partial coverage' : ''}`;
+}
+
+function pathOutcome(result) {
+  const reasons = {
+    budget: 'Reached the 300-wallet limit.',
+    timeout: 'Reached the 90-second limit.',
+    exhausted: 'No more sampled routes to check.',
+    stopped: 'Search stopped early.',
+    depth: 'Reached the search depth limit.',
+  };
+  return `No link found in sampled transfers. ${reasons[result.reason] || ''} ${pathCoverage(result)}.`;
+}
 
 const hostOf = (u) => {
   try {
@@ -76,14 +92,14 @@ export default function App() {
   const openedPath = useMemo(() => pathScans.map((scan) => scan.address), [pathScans]);
   const [expandingPath, setExpandingPath] = useState(null);
   const pathRequest = useRef(null);
+  const pathSearch = useRef(null);
+  const [pathNotice, setPathNotice] = useState('');
   const [selectedId, setSelected] = useState(null);
   const selected = selectedId && graph?.nodes.find((n) => n.id === selectedId);
   const [task, setTask] = useState(null);
   const loading = !!task;
   const [progress, setProgress] = useState(null);
-  const loadingMessage = task === 'path' && progress?.walletsExplored != null
-    ? `Exploring ${progress.walletsExplored} wallets · ${progress.nodes || 0} nodes`
-    : loadingMessages[task];
+  const findingLink = task === 'path';
   const [error, setError] = useState(null);
   const [rpcUrl, setRpcUrl] = useState(() =>
     import.meta.env.PROD ? '' : localStorage.getItem('psuedo.rpcUrl') || '',
@@ -137,6 +153,22 @@ export default function App() {
   }, [landing, showSettings]);
 
   const rpcParam = import.meta.env.PROD ? undefined : rpcUrl.trim() || undefined;
+  function stopPathSearch() {
+    const request = pathSearch.current;
+    if (!request) return;
+    pathSearch.current = null;
+    request.abort();
+    setTask(null);
+    setProgress(null);
+  }
+  useEffect(() => {
+    window.addEventListener('pagehide', stopPathSearch);
+    return () => {
+      window.removeEventListener('pagehide', stopPathSearch);
+      pathSearch.current?.abort();
+      pathSearch.current = null;
+    };
+  }, []);
   // A view switch keeps the same search. Leaving it invalidates any outstanding crawl.
   useEffect(() => {
     setExpandingPath(null);
@@ -146,6 +178,7 @@ export default function App() {
   const isPublic = !effRpc || effRpc.includes('api.mainnet-beta.solana.com');
   const updateRpc = (url) => {
     const v = (url || '').trim();
+    stopPathSearch();
     setRpcUrl(v);
     if (v) localStorage.setItem('psuedo.rpcUrl', v);
     else localStorage.removeItem('psuedo.rpcUrl');
@@ -222,13 +255,15 @@ export default function App() {
     setExpandingPath(null);
     setPathScans([]);
     setPathResult(null);
+    setPathNotice('');
     setPathMemory({});
     setGraph(null);
     setSelected(null);
   }
 
   function home() {
-    if (loading) return;
+    if (loading && !findingLink) return;
+    stopPathSearch();
     ++version.current;
     clearPath();
     setMode('explore');
@@ -255,6 +290,10 @@ export default function App() {
   }
 
   function switchTab(next) {
+    if (next !== mode) {
+      stopPathSearch();
+      setPathNotice('');
+    }
     const path = next === 'mint' && launchResult ? '/token/' + launchResult.mint
       : next === 'replay' && replay ? replayPath(replay.mint, replayMemory.current)
       : next === 'explore' && trace ? '/?tx=' + trace.signature : '/';
@@ -459,9 +498,48 @@ export default function App() {
     }
   }, []);
 
+  async function searchPath(a, b) {
+    if (pathSearch.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    pathSearch.current = controller;
+    pathRequest.current = null;
+    setExpandingPath(null);
+    setPathNotice('');
+    setProgress(null);
+    setTask('path');
+    try {
+      const [from, to] = await Promise.all([a, b].map(async input => {
+        if (!isName(input)) return input;
+        const address = await resolveName(input, signal);
+        if (!address) throw new Error(`Could not resolve "${input}"`);
+        return address;
+      }));
+      if (signal.aborted) return;
+      if (from === to) return setPathNotice('Both entries point to the same wallet.');
+      const result = await findLink(from, to, rpcParam, setProgress, signal);
+      if (signal.aborted) return;
+      if (!result.found) return setPathNotice(pathOutcome(result));
+      const next = buildPathGraph(result);
+      clearPath();
+      clearMarket();
+      setPathResult(result);
+      setGraph(next);
+      resolveGraphNames(next);
+    } catch (e) {
+      if (!signal.aborted) setError(e.message);
+    } finally {
+      if (pathSearch.current === controller) {
+        pathSearch.current = null;
+        setTask(null);
+        setProgress(null);
+      }
+    }
+  }
+
   const run = async () => {
     if (replayMode) return loadReplay(target?.kind === 'mint' ? target.id : null);
-    let a = target?.id;
+    const a = target?.id;
     let b;
     if (mode === 'path') {
       const destination = searchTarget(addrB);
@@ -484,46 +562,19 @@ export default function App() {
       return setError('Check the Solana address, transaction ID or .sol name.');
 
     setError(null);
-
+    if (mode === 'path') return searchPath(a, b);
     try {
-      if (mode === 'explore') {
-        let r = a;
-        if (isName(a)) {
-          setTask('wallet');
-          r = await resolveName(a);
-          if (!r) throw new Error(`Could not resolve "${a}"`);
-        }
-        await openWallet(r);
-      } else {
-        setTask('path');
-        setProgress(null);
-        if (isName(a)) {
-          const r = await resolveName(a);
-          if (!r) throw new Error(`Could not resolve "${a}"`);
-          a = r;
-        }
-        if (isName(b)) {
-          const r = await resolveName(b);
-          if (!r) throw new Error(`Could not resolve "${b}"`);
-          b = r;
-        }
-        const r = await runJob(
-          '/api/path',
-          { from: a, to: b, maxDepth: 1, rpcUrl: rpcParam },
-          setProgress,
-        );
-        const g = buildPathGraph(r);
-        clearPath();
-        clearMarket();
-        setPathResult(r);
-        setGraph(g);
-        resolveGraphNames(g);
+      let r = a;
+      if (isName(a)) {
+        setTask('wallet');
+        r = await resolveName(a);
+        if (!r) throw new Error(`Could not resolve "${a}"`);
       }
+      await openWallet(r);
     } catch (e) {
       setError(e.message);
     } finally {
       setTask(null);
-      setProgress(null);
     }
   };
 
@@ -593,6 +644,7 @@ export default function App() {
 
   const pathTo = (id) => {
     if (loading) return;
+    setPathNotice('');
     setAddrB(id);
     switchTab('path');
   };
@@ -608,9 +660,21 @@ export default function App() {
     setError('3D needs WebGL 2. Showing the 2D view.');
   };
   const status = loading && (
-    <div className={landing ? 'search-loading' : 'overlay search-pending'} role="status">
+    <div className={landing ? 'search-loading' : 'overlay search-pending'} role={findingLink ? undefined : 'status'}>
       {!landing && <div className="spinner" />}
-      <span>{loadingMessage}</span>
+      {findingLink ? (
+        <div className="path-progress">
+          <span role="status">
+            {progress?.depth ? `Searching layer ${progress.depth}` : 'Checking both wallets…'}
+            {' · 90s limit'}
+            {progress?.partial && ' · partial coverage'}
+          </span>
+          <span>
+            {progress?.walletsExplored ?? progress?.explored ?? 0}/300 wallets checked
+            {progress?.nodes != null && ` · ${progress.nodes.toLocaleString()} addresses seen`}
+          </span>
+        </div>
+      ) : <span>{loadingMessages[task]}</span>}
       {task === 'replay' && (
         <button type="button" onClick={() => replayRequest.current?.abort()}>Cancel</button>
       )}
@@ -630,7 +694,7 @@ export default function App() {
           aria-label="PSEUDO — New search"
           title="New search"
           onClick={home}
-          disabled={loading}
+          disabled={loading && !findingLink}
         >
           <img className="ps-mark" src="/pseudo-mark.svg" width="36" alt="" />
           <div>
@@ -650,7 +714,7 @@ export default function App() {
                   : mode === 'mint'
                     ? 'Check the launch signer against today’s top holders and trace the funding.'
                     : mode === 'path'
-                      ? 'See how two Solana wallets are connected through transfers.'
+                      ? 'Search sampled Solana transfers for a link between two wallets.'
                       : 'Trace Solana transfers and discover the wallets behind them.'}
               </p>
             </div>
@@ -665,7 +729,7 @@ export default function App() {
               <button
                 key={id}
                 aria-pressed={mode === id}
-                disabled={loading}
+                disabled={loading && !findingLink}
                 onClick={() => switchTab(id)}
               >
                 {label}
@@ -674,7 +738,7 @@ export default function App() {
           </nav>
           <form
             className="ps-search"
-            onChange={() => setError(null)}
+            onChange={() => { setError(null); setPathNotice(''); }}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -736,19 +800,27 @@ export default function App() {
                 spellCheck="false"
               />
             )}
-            <button className="ps-scan" disabled={loading}>
-              {loading
-                ? 'Searching…'
-                : replayMode
-                  ? 'Replay'
-                  : mode === 'path'
-                    ? 'Find path'
-                    : target?.kind === 'mint'
-                      ? 'Look up'
-                      : 'Trace'}
-            </button>
+            {findingLink ? (
+              <button className="ps-scan ps-stop" type="button"
+                onClick={e => { e.preventDefault(); stopPathSearch(); }}>Stop</button>
+            ) : (
+              <button className="ps-scan" type="submit" disabled={loading}>
+                {loading
+                  ? 'Searching…'
+                  : replayMode
+                    ? 'Replay'
+                    : mode === 'path'
+                      ? 'Find path'
+                      : target?.kind === 'mint'
+                        ? 'Look up'
+                        : 'Trace'}
+              </button>
+            )}
           </form>
           {landing && status}
+          {landing && pathNotice && (
+            <div role="status" className="path-notice">{pathNotice}</div>
+          )}
           {landing && error && (
             <div role="alert" className="landing-error">
               {error}
@@ -853,30 +925,29 @@ export default function App() {
             </div>
           )}
 
-          {!spatial && mode === 'path' && pathResult?.found && (
+          {mode === 'path' && pathResult?.found && (
             <div className="path-banner">
-              <span className="path-hops">
-                {pathResult.hops} hop{pathResult.hops === 1 ? '' : 's'}
-              </span>
-              <div className="path-chain">
-                {pathResult.path.map((p, i) => (
-                  <span key={i} className="path-step">
-                    <span className="mono">{short(p)}</span>
-                    {i < pathResult.path.length - 1 && <span className="path-arrow">↔</span>}
-                  </span>
-                ))}
-                {openedPath.length > 0 && (
-                  <button className="btn ghost" disabled={!!expandingPath}
-                    onClick={() => collapsePath(null)}>Collapse all</button>
-                )}
+              {pathNotice && <div role="status" className="path-notice">{pathNotice} Showing the previous link.</div>}
+              <div className="path-summary" role="status">
+                <span className="path-hops">{pathResult.hops} hop{pathResult.hops === 1 ? '' : 's'}</span>
+                {spatial && <span className="mono">{short(pathResult.path[0])} ↔ {short(pathResult.path.at(-1))}</span>}
+                <span>{pathCoverage(pathResult)}</span>
+                <span>Sampled transfers don’t prove shared ownership.</span>
               </div>
-            </div>
-          )}
-          {mode === 'path' && pathResult && !pathResult.found && (
-            <div className="path-banner none">
-              No direct link or shared neighbor found in the transfers checked
-              {pathResult.reason === 'budget' ? ' (search budget reached)' : ''} — tried{' '}
-              {pathResult.explored} wallets.
+              {!spatial && (
+                <div className="path-chain">
+                  {pathResult.path.map((p, i) => (
+                    <span key={i} className="path-step">
+                      <span className="mono">{short(p)}</span>
+                      {i < pathResult.path.length - 1 && <span className="path-arrow">↔</span>}
+                    </span>
+                  ))}
+                  {openedPath.length > 0 && (
+                    <button className="btn ghost" disabled={!!expandingPath || loading}
+                      onClick={() => collapsePath(null)}>Collapse all</button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

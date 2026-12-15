@@ -282,31 +282,45 @@ body {
 }
 
 .path-banner {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(56, 189, 248, 0.06);
+  padding: 8px clamp(12px, 2.5vw, 60px);
+  border-bottom: 1px solid var(--line);
+  background: #0b151f;
+  color: #b2c6d6;
+  font-size: 14px;
 }
 
-.path-banner.none {
-  background: transparent;
-  color: var(--muted);
+.path-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 16px;
 }
 
 .path-hops {
-  font-family: var(--mono);
-  font-weight: 700;
-  color: var(--accent-2);
+  color: var(--mint);
   white-space: nowrap;
+}
+
+.path-notice {
+  color: #ffdaa5;
+  line-height: 1.35;
+  margin-bottom: 6px;
+}
+
+.landing .path-notice {
+  max-width: 645px;
+  margin: 12px 0 0;
+  text-wrap: balance;
 }
 
 .path-chain {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+  margin-top: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
+  color: #e5f2fc;
 }
 
 .path-step {
@@ -316,7 +330,17 @@ body {
 }
 
 .path-arrow {
-  color: var(--muted);
+  color: var(--subtext);
+}
+
+@media (max-width: 559px) {
+  .path-banner { font-size: 13px; }
+  .path-summary { gap: 2px 10px; }
+  .path-banner + .stage .map-id { top: 12px; }
+  .landing .path-notice { font-size: 14px; }
+}
+@media (max-width: 559px) and (min-height: 831px) {
+  .path-banner + .stage .space-map > .map-tools { top: 10px; }
 }
 
 /* Stage */
@@ -1396,6 +1420,13 @@ body {
   height:48px;padding:0 24px;border-radius:10px;
 }
 .landing .ps-search .ps-scan::after{content:'→';font-size:21px;font-weight:400;line-height:1}
+.psuedo .ps-search .ps-stop {background:#ffcf9f;color:#281404;}
+.landing .ps-search .ps-stop::after {display:none}
+.ps-search .ps-stop::before {
+  content:''; display:inline-block; width:9px; height:9px; border-radius:1px;
+  background:currentColor; margin-right:7px;
+}
+.landing .ps-search .ps-stop::before {margin:0}
 .landing-error{margin-top:13px;color:#ffc7aa;font-size:14px;overflow-wrap:anywhere}
 .landing .landing-pause {position:absolute;right:3.35vw;bottom:30px;display:grid;place-items:center;
   border-radius:50%;color:#c3d5e7;background:#0c1621c2;border:1px solid #324356;height:40px;width:40px;z-index:1}
@@ -1472,6 +1503,11 @@ body {
   font-size:15px; color:#c1d3e1;
 }
 .search-pending {z-index:11; font:17px var(--ui); background:#050c15a8;}
+.path-progress {display:grid; gap:3px; text-align:center; line-height:1.15; padding:6px 0}
+.path-progress [role=status] {color:var(--mint)}
+.path-progress span + span {color:#c7d6e7}
+.search-pending .path-progress {max-width:calc(100% - 28px)}
+.landing .search-loading:has(.path-progress) {max-width:calc(100% - 96px)}
 .psuedo :is(.search-loading,.search-pending) button {
   background:none; color:var(--mint); min-height:40px; padding:0 8px; border:0;
 }
@@ -1486,6 +1522,9 @@ body {
 }
 @media(max-height:480px){
   .landing .search-loading {position:static}
+}
+@media(max-height:640px) {
+  .landing .search-loading:has(.path-progress) {max-width:100%;position:static}
 }
 @media(min-width:560px) and (max-width:730px) {
   .psuedo:not(.landing) .ps-tabs button {padding-inline:5px; font-size:12px}

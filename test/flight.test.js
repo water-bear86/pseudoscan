@@ -429,6 +429,94 @@ function cameraTest(aspect = 1.6) {
   return { camera, rig, state };
 }
 
+test('Replay starts tilted and eases both ways with positive depth above the holder disc', () => {
+  for (const aspect of [0.5, 1.6, 2.7]) {
+    const { camera, rig, state } = cameraTest(aspect);
+    state.graphScale = new Vector3(1, 0.48 + 0.52 * 0.84, 0.84);
+    rig.replayView(false);
+    const home = { pan: 0, elevation: 0, yaw: 0, pitch: -0.24, zoom: 1 };
+    assert.deepEqual(rig.snapshot(), home);
+    rig.update(state);
+    assert.deepEqual(rig.snapshot(), home);
+    const height = (y, z) => new Vector3(0, y, z).multiply(state.graphScale).project(camera).y;
+    assert.ok(height(0, 72) > height(0, 40) && height(0, 0) > height(0, -16));
+    for (const side of [true, false]) {
+      const start = rig.snapshot().pitch;
+      const target = side ? -1.47 : home.pitch;
+      rig.replayView(side);
+      let previous = 0;
+      for (let i = 0; i < 42; i++) {
+        rig.update(state);
+        const progress = (rig.snapshot().pitch - start) / (target - start);
+        assert.ok(progress >= previous && progress - previous < 0.08);
+        previous = progress;
+      }
+      assert.deepEqual(rig.snapshot(), { ...home, pitch: target });
+      if (side) {
+        // Compare opposite edges under perspective at default and full depth.
+        for (const spread of [0.84, 1]) {
+          state.graphScale.set(1, 0.48 + 0.52 * spread, spread);
+          rig.update(state);
+          assert.ok(height(-176, 72) > height(158, 40));
+          assert.ok(height(176, -88) < height(-158, 0));
+          assert.ok(height(-176, 116) < 1 && height(-176, -116) > -1);
+        }
+      }
+    }
+  }
+});
+
+test('Replay presets center immediately with reduced motion and resume deep orbit after restore', () => {
+  const { rig, state } = cameraTest();
+  rig.replayView(false);
+  rig.orbit(80, 60);
+  rig.zoomBy(2);
+  rig.update({ ...state, reduced: true, pan: 80, elevation: -40 });
+  rig.replayView(true);
+  rig.update({ ...state, reduced: true });
+  const side = rig.snapshot();
+  assert.deepEqual(side, { pan: 0, elevation: 0, yaw: 0, pitch: -1.47, zoom: 1 });
+
+  const restored = cameraTest().rig;
+  restored.replayView(false);
+  assert.ok(restored.restore(state, side, false));
+  restored.orbit(10, 0);
+  restored.update({ ...state, pan: 35, dragging: true });
+  assert.equal(restored.snapshot().pitch, side.pitch);
+  assert.equal(restored.snapshot().pan, 35);
+  assert.ok(restored.snapshot().yaw < 0);
+});
+
+test('a drag can interrupt a Replay preset without finishing its orbit or recentering', () => {
+  const { rig, state } = cameraTest();
+  rig.replayView(false);
+  rig.zoomBy(1.7);
+  rig.update({ ...state, pan: 90, elevation: -60, dragging: true });
+  rig.replayView(true);
+  for (let i = 0; i < 14; i++) rig.update(state);
+  const before = rig.snapshot();
+  rig.hold(state);
+  rig.orbit(5, -2);
+  rig.update({ ...state, dragging: true });
+  const after = rig.snapshot();
+  assert.equal(after.pitch, before.pitch - 0.01);
+  assert.equal(after.pan, before.pan);
+  assert.equal(after.elevation, before.elevation);
+  assert.ok(Math.abs(after.zoom - before.zoom) < 1e-8);
+});
+
+test('regular graph cameras retain their orbit limits and level reset', () => {
+  const { rig, state } = cameraTest();
+  for (const sign of [1, -1]) {
+    rig.orbit(0, sign * 1000);
+    rig.update(state);
+    assert.equal(rig.snapshot().pitch, sign * 1.18);
+  }
+  rig.reset();
+  rig.update({ ...state, reduced: true });
+  assert.equal(rig.snapshot().pitch, 0);
+});
+
 test('saved views resume at the visible camera pose during a pan, orbit, fit or flight', () => {
   for (const aspect of [0.5, 1.6, 2.7]) {
     for (const graphScale of [null, new Vector3(1, 0.75, 0.5)]) {
