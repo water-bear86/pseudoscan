@@ -3,7 +3,7 @@
   height:38px; padding:0 14px; border:1px solid #354956; border-radius:9px;
   background:#0c1621ed; color:#edf5ff; white-space:nowrap; font:16px var(--ui);
 }
-.ps-account svg {color:var(--mint); flex:none}
+.ps-account img {flex:none; height:auto}
 .psuedo .ps-account:is(:hover,[data-active=true]) {background:#123133; border-color:#3e8077; color:var(--mint)}
 .ps-account .ps-address {font:17px var(--mono)}
 .psuedo .ps-access {

@@ -130,9 +130,7 @@ export default function Access() {
           dialog.current.showModal();
           if (!operation.current) refresh();
         }}>
-        <svg aria-hidden="true" viewBox="0 0 24 20" width="17" fill="currentColor">
-          <path d="M4 1H24L20 5H0ZM0 8H20L24 12H4ZM4 15H24L20 19H0Z" />
-        </svg>
+        <img src="/brands/solana.svg" width="18" height="16" alt="" />
         <span className={session.wallet ? 'ps-address' : ''}>{label}</span>
       </button>
       <dialog className="ps-access" ref={dialog} aria-labelledby="access-title"

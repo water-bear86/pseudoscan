@@ -2,7 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -10,11 +10,15 @@ import { gunzipSync } from 'node:zlib';
 const root = mkdtempSync(join(tmpdir(), 'pseudo-host-'));
 const script = 'const hello = "hello";\n'.repeat(100);
 const page = '<title>PSEUDO</title>';
+const brandAssets = ['coingecko.svg', 'solana.svg'];
 let server;
 
 before(async () => {
   const dist = join(root, 'dist');
   mkdirSync(join(dist, 'assets'), { recursive: true });
+  mkdirSync(join(dist, 'brands'));
+  for (const name of brandAssets)
+    copyFileSync(new URL('../public/brands/' + name, import.meta.url), join(dist, 'brands', name));
   writeFileSync(join(dist, 'index.html'), page);
   copyFileSync(new URL('../public/actions.json', import.meta.url), join(dist, 'actions.json'));
   writeFileSync(join(dist, 'private.json'), '{"name":"sensitive"}');
@@ -127,6 +131,17 @@ test('production serves the SPA with query strings and caches only fingerprinted
   assert.equal((await send('/', { method: 'POST' })).status, 405);
 });
 
+test('production serves the local SVG brand marks with the expected content and cache policy', async () => {
+  for (const name of brandAssets) {
+    const { status, headers, body } = await send('/brands/' + name);
+    assert.equal(status, 200);
+    assert.equal(headers['content-type'], 'image/svg+xml');
+    assert.equal(headers['x-content-type-options'], 'nosniff');
+    assert.equal(headers['cache-control'], 'no-cache');
+    assert.deepEqual(body, readFileSync(new URL('../public/brands/' + name, import.meta.url)));
+  }
+});
+
 test('production does not expose the file tree or fall back to HTML for unknown APIs', async () => {
   for (const path of ['/.env', '/.hidden.txt', '/private.json', '/app.js.map', '/linked.txt', '/../outside.txt',
     '/%2e%2e/outside.txt', '//outside.txt', '/server/plugin.js', '/api/absent']) {
@@ -205,7 +220,9 @@ test('Blink clients open a canonical read-only report and graph quotes use the b
   assert.equal(calls.length, 3);
   const fallback = await send('/api/actions/token/' + '1'.repeat(32));
   assert.equal(fallback.status, 200);
-  assert.match(JSON.parse(fallback.body).description, /unavailable/);
+  const { description } = JSON.parse(fallback.body);
+  assert.match(description, /unavailable/);
+  assert.doesNotMatch(description, /coingecko/i);
 
   const quote = await send('/api/enrich', { method: 'POST', body: JSON.stringify({ mints: [mint], quotesOnly: true }) });
   assert.equal(quote.status, 200);

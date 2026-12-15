@@ -59,6 +59,7 @@
 .rp .rp-funder-toggle:hover:not(:disabled),.rp .rp-funder-toggle[aria-pressed=true] {
   border-color:#bc94e7;color:#f2e8ff;background:#392651;}
 .rp-inspector,#rp-details {display:contents}
+#rp-details > .gecko-credit {display:none}
 .rp .rp-drawer {display:none}
 .rp button:focus-visible,.rp select:focus-visible,.rp summary:focus-visible,.rp-scene:focus-visible {
   outline:2px solid var(--mint);outline-offset:-2px;
@@ -244,7 +245,9 @@
 .rp-strip i {position:absolute; width:10px; height:10px; background:#fff; box-shadow:0 0 10px #8bf8ef; border-radius:50%; transform:translate(-50%,-50%);}
 .rp-strip span {position:absolute;top:-15px; white-space:nowrap;transform:translateX(-50%);color:#dffdf5;background:#0d232b; padding:3px 6px;font:14px var(--mono);border-radius:5px;pointer-events:none}
 .rp-deck footer,.rp-sources {font-size:14px;color:#94aabf}
-.rp-sources {margin-top:9px; font-size:13px}
+.rp-sources {margin-top:9px; font-size:13px; flex-wrap:wrap}
+.rp-sources > span:first-child {display:flex; flex-wrap:wrap; row-gap:4px}
+.rp-sources > .gecko-credit {margin-left:auto; font-size:13px}
 .rp-sources a {color:#a7c6d4;text-decoration:none}
 .rp-sources a:hover {color:var(--mint);text-decoration:underline}
 .rp-sources span a {margin-right:10px}
@@ -282,8 +285,13 @@
   .rp-inspector:has(.rp-funding) .rp-drawer {color:var(--fund);background:#201a32;}
   #rp-details {display:none;position:absolute;bottom:100%;width:100%;height:clamp(240px,52dvh,490px);
     box-shadow:0 -10px 42px #0008;}
-  .rp-inspector[data-expanded=true] #rp-details {display:block;}
-  .rp-tape {height:100%;border-left:none;border-top:1px solid #365365;overflow:auto;}
+  /* The drawer covers the source row, so move the credit into view with the data. */
+  .rp-inspector[data-expanded=true] #rp-details {
+    display:grid; grid-template-rows:auto minmax(0,1fr); background:#0d1a26;
+  }
+  #rp-details > .gecko-credit {display:inline-flex; min-height:34px; margin-inline:16px}
+  .rp:has(.rp-inspector[data-expanded=true]) .rp-sources > .gecko-credit {visibility:hidden}
+  .rp-tape {grid-area:auto; min-width:0; height:100%;border-left:none;border-top:1px solid #365365;overflow:auto;}
   .rp-tape .rp-rows {min-height:100px;overscroll-behavior:auto;}
   .rp-tapehead {padding:10px 16px;}
   .rp-tapehead button,.rp-camera .rp-reset {width:40px;min-height:40px;}
@@ -420,6 +428,16 @@
   .rp-camera label,.rp-camera button {min-height:34px;font-size:12px;}
   .rp-focus button {min-height:34px}
   .rp .rp-drawer {min-height:41px}
+}
+@media(max-width:659px) and (max-height:520px) {
+  #rp-details {height:calc(100dvh - 160px - env(safe-area-inset-bottom))}
+  .rp .rp-metadata span {display:none}
+  .rp .rp-metadata {width:auto}
+  .rp-head {padding-top:5px}
+  .rp-tapehead {padding-block:6px}
+  .rp-estimate {display:none}
+  .rp-cols {padding-block:4px}
+  .rp-tape .rp-rows {min-height:45px}
 }
 /* Landscape phones keep the graph on the left and transport on the right. */
 @media(min-width:660px) and (max-width:1100px) and (max-height:520px) {

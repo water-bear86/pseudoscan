@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import GeckoCredit from './GeckoCredit.jsx';
 import { getReplay, getReplayFunding } from './api.js';
 import { short } from './util.js';
 import {
@@ -1024,6 +1025,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
           </svg>
         </button>
         <div id="rp-details">
+          <GeckoCredit />
           {funding.active ? (
             <FundingPanel funding={funding} buyers={buyers} onInspect={inspectSource}
               onClose={toggleFunding} onSelect={openHolder} onWallet={onWallet} onTrace={trace} />
@@ -1139,9 +1141,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
             ))}
           </span>
           <span className="rp-keys"><kbd>Space</kbd> Play / pause <kbd>←</kbd><kbd>→</kbd> Step</span>
-          <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
-            Data by CoinGecko API
-          </a>
+          <GeckoCredit />
         </div>
       </div>
     </section>

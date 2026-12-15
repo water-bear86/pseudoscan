@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import GeckoCredit from './GeckoCredit.jsx';
 import Access from './Access.jsx';
 import GraphCanvas from './GraphCanvas.jsx';
 import FlowView from './FlowView.jsx';
@@ -31,7 +32,7 @@ const loadingMessages = {
   wallet: 'Reading wallet transfers…',
   transaction: 'Reading transaction…',
   mint: 'Checking the token launch…',
-  replay: 'Reading pool trades from CoinGecko…',
+  replay: 'Reading pool trades from Coingecko…',
 };
 
 function pathCoverage(result) {
@@ -872,11 +873,11 @@ export default function App() {
                 <div className="settings-meta">
                   active: <span className="mono">{effRpc ? hostOf(effRpc) : 'server default'}</span>
                 </div>
-                <div className="settings-title" style={{ marginTop: 12 }}>CoinGecko API key</div>
+                <div className="settings-title" style={{ marginTop: 12 }}>Coingecko API key</div>
                 <input
                   className="settings-input"
                   type="password"
-                  placeholder="paste your CoinGecko key"
+                  placeholder="paste your Coingecko key"
                   value={cgKey}
                   onChange={(e) => updateCg(e.target.value)}
                   spellCheck={false}
@@ -892,6 +893,13 @@ export default function App() {
           </div>}
         </div>
       </header>
+
+      {landing && !loading && (
+        <footer className="ps-data-sources">
+          <span>Built on Solana</span>
+          <GeckoCredit />
+        </footer>
+      )}
 
       {!landing && (
         <>
@@ -1082,7 +1090,7 @@ export default function App() {
               ) : (
                 <span>ready</span>
               )}
-              <GeckoCredit />
+              {(Object.keys(market.tokens).length > 0 || Object.keys(market.wallets).length > 0) && <GeckoCredit />}
               {!import.meta.env.PROD && <span className="muted">
                 {effRpc ? hostOf(effRpc) : 'public RPC'}
                 {isPublic ? ' · slow — ⚙ add a key' : ''}
@@ -1165,11 +1173,6 @@ function rugDate(seconds) {
         timeZone: 'UTC',
       })
     : '';
-}
-
-function GeckoCredit() {
-  return <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank"
-    rel="noreferrer">Data by CoinGecko API ↗</a>;
 }
 
 function RugReport({ result, funding, onFunding, onVerify, onWallet, onTrace, onReplay, rpcUrl, cgKey }) {
@@ -1520,7 +1523,7 @@ function RugMarket({ mint, roles, originator, onWallet, onMap, onReplay, cgKey }
   return (
     <section className="rug-market" aria-label="Market context">
       <div className="report-byline"><span>Supply check</span>
-        <GeckoCredit />
+        {(token || pnl) && <GeckoCredit />}
       </div>
       {!data ? <p role="status">Checking current holders…</p> : rows.length ? (
         <>
@@ -1566,7 +1569,7 @@ function RugMarket({ mint, roles, originator, onWallet, onMap, onReplay, cgKey }
           </details>
         </>
       ) : <p role="status">{data.unavailable ? 'Holder data is temporarily unavailable.' :
-          'CoinGecko returned no ranked holders for this mint.'}</p>}
+          'Coingecko returned no ranked holders for this mint.'}</p>}
       {token && <div className="report-prices">
         {token.priceUsd != null && <span>Price {fmtUsd(token.priceUsd)}</span>}
         {token.marketCapUsd != null && <span>Cap {fmtUsd(token.marketCapUsd)}</span>}

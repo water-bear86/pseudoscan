@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import GeckoCredit from './GeckoCredit.jsx';
 import { getTrace, getNeighborsOf, getNames, getCreator } from './api.js';
 import { profileGraph, brandImage, withLabels, lookupNames, flowIds } from './flight/labels.js';
 import { short, fmtUsd, pnlClass } from './util.js';
@@ -341,7 +342,7 @@ function HolderMap({ holders: { mint, token, signer }, onClose, onWallet, graphM
         <div className="map-kicker"><i />Holdings · {token.symbol || short(mint)}</div>
         <div className="hold-title">{total != null ? percent(total) + ' in ' : ''}{rows.length} addresses</div>
         <div className="hold-sub">Size shows supply share. Lines connect holders to the mint.</div>
-        <a className="gecko-credit" target="_blank" rel="noreferrer" href="https://www.coingecko.com/en/api">Data by CoinGecko API ↗</a>
+        <GeckoCredit />
       </div>
       <div className="hold-tools">
         <button onClick={onClose}>← Back</button>
@@ -410,7 +411,7 @@ function LensControls({ lens, choose, market, onHolders }) {
     </form> : <small>{market.pending ? 'Loading market data…' :
       lens === 'profit' ? (pnlCount ? pnlCount + ' wallets · Solana PnL · grey unknown' : 'Wallet PnL unavailable') :
         Object.keys(market.tokens).length ? 'Size · sampled USD at current prices' : 'No priced transfers in this sample'}</small>}
-    <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">Data by CoinGecko API ↗</a>
+    {(Object.keys(market.tokens).length > 0 || Object.keys(market.wallets).length > 0) && <GeckoCredit />}
   </div>;
 }
 
@@ -1025,6 +1026,7 @@ function WalletView({
                 <span className={'stat-v ' + pnlClass(value)}>{fmtUsd(value)}</span></div>;
             })}
           </div>}
+          {(values.get(active.id)?.value != null || market.wallets[active.id]) && <GeckoCredit />}
           {active.source && !active.creator && (
             <div className="map-row">
               <small>

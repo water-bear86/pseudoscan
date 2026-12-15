@@ -1,11 +1,17 @@
 The marks identify services in account data. All trademarks belong to their respective owners. No affiliation or endorsement is implied.
 
+Official data source and wallet marks, used unchanged for identification
+coingecko.svg — CG/CG-Symbol.svg from https://brand.coingecko.com/resources/brand-kit
+https://brand.coingecko.com/resources/attribution-guide
+solana.svg — https://solana.com/branding
+https://github.com/solana-foundation/solana-com/blob/8bbbdee14715d7d9cec4303f6daffe598222d03b/apps/web/public/src/img/branding/solanaLogoMark.svg
+
 Site icons
 https://www.orca.so/images/favicon.png
 https://www.meteora.ag/icons/v2.svg
 https://pump.fun/favicon.ico
 
-Remaining SVGs from @web3icons/core 4.0.62
+Other service SVGs from @web3icons/core 4.0.62
 https://github.com/0xa3k5/web3icons
 Exchange marks, Robinhood network and JUP, RAY and MX token marks.
 

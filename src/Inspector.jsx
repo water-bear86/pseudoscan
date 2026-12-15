@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import GeckoCredit from './GeckoCredit.jsx';
 import { getAccount } from './api.js';
 import { short, solOf, fmtAmount, fmtUsd, pnlClass } from './util.js';
 
@@ -101,6 +102,7 @@ export default function Inspector({
                 ))}
               </div>
             )}
+            <GeckoCredit />
           </div>
         )}
 
