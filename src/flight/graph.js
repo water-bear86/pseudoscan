@@ -359,3 +359,39 @@ export function unitString(raw, decimals) {
     sign + (d ? s.slice(0, -d) : s).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (part ? '.' + part : '')
   );
 }
+
+// Branch controls for the 3D view. Scans are the opened scans ({ address,
+// inflows, outflows } in explore, crawl results in path view); seeds are the
+// accounts that stay visible without any opened scan.
+const scanNeighbors = (scan) =>
+  scan.inflows || scan.outflows
+    ? [...(scan.inflows || []), ...(scan.outflows || [])].map((n) => n.address)
+    : (scan.nodes || []).map((n) => n.id?.id ?? n.id);
+
+// Accounts that would disappear if the scan at id were collapsed.
+export function hiddenByCollapse(seeds, scans, id) {
+  const before = new Set(seeds);
+  for (const scan of scans) {
+    before.add(scan.address);
+    for (const n of scanNeighbors(scan)) before.add(n);
+  }
+  const kept = reachableBranches(seeds, scans, id, scanNeighbors);
+  const after = new Set(seeds);
+  for (const scan of kept) {
+    after.add(scan.address);
+    for (const n of scanNeighbors(scan)) after.add(n);
+  }
+  let count = 0;
+  for (const n of before) if (!after.has(n)) count++;
+  return count;
+}
+
+// Opened scans at or beyond a layer distance, deepest first so nested
+// branches fold before their parents are re-evaluated.
+export function scansAtOrBeyond(scans, layerOf, layer) {
+  const depth = (id) => Math.abs(layerOf(id) ?? 0);
+  return scans
+    .filter((scan) => depth(scan.address) >= layer)
+    .map((scan) => scan.address)
+    .sort((a, b) => depth(b) - depth(a));
+}

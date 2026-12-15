@@ -1481,3 +1481,48 @@
   }
 }
 
+/* Branch badges and undo. */
+.map-tags .map-fold {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  border: 1px solid #3d6b78;
+  background: #07131d;
+  color: #b9f5ea;
+  font: 11px/16px var(--mono, monospace);
+  cursor: pointer;
+  z-index: 2;
+  box-shadow: 0 0 10px #2ad8c044;
+}
+.map-tags .map-fold.open {
+  border-color: #8a6a3c;
+  color: #ffd9a3;
+  box-shadow: 0 0 10px #ffb86844;
+}
+.map-tags .map-fold:hover,
+.map-tags .map-fold:focus-visible {
+  background: #123040;
+  color: #ffffff;
+}
+.map-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.map-fold-layer {
+  white-space: nowrap;
+  margin-top: -4px;
+}
+@media (max-width: 559px) {
+  .map-tags .map-fold {
+    min-width: 22px;
+    height: 22px;
+    border-radius: 11px;
+    line-height: 20px;
+  }
+}

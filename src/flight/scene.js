@@ -306,6 +306,7 @@ export function createScene(el, handlers) {
     pulses,
     hover = null;
   let tagEls = [],
+    badgeEls = new Map(),
     prev = 0,
     time = 0,
     raf = 0;
@@ -356,6 +357,7 @@ export function createScene(el, handlers) {
     tracing = !!model.trace;
     focusEdges = null;
     tags.replaceChildren();
+    badgeEls = new Map();
     visibleTags = [];
     const places = layout(model, adjustable ? 1 : undefined);
     if (!places.has(hover)) hovered(null);
@@ -629,6 +631,30 @@ export function createScene(el, handlers) {
       tags.append(tag);
       return tag;
     });
+    if (!tracing && state.badges) {
+      for (const n of points) {
+        const info = state.badges.get(n.id);
+        if (!info) continue;
+        const badge = document.createElement('button');
+        badge.type = 'button';
+        badge.className = 'map-fold' + (info.open ? ' open' : '');
+        badge.textContent = (info.open ? '−' : '+') + (info.count ? info.count : '');
+        badge.title = info.open
+          ? 'Collapse this branch' + (info.count ? ' (' + info.count + ' accounts fold away)' : '')
+          : 'Expand this account' + (info.count ? ' (' + info.count + ' known accounts)' : '');
+        badge.setAttribute('aria-label', badge.title + ': ' + n.id);
+        badge.hidden = true;
+        badge.addEventListener('pointerdown', (e) => e.stopPropagation());
+        badge.addEventListener('click', (e) => {
+          e.stopPropagation();
+          handlers.manual();
+          handlers.toggle?.(n.id);
+        });
+        badge.addEventListener('dblclick', (e) => e.stopPropagation());
+        tags.append(badge);
+        badgeEls.set(n.id, badge);
+      }
+    }
   }
 
   function updateContrast() {
@@ -798,6 +824,20 @@ export function createScene(el, handlers) {
       if (i >= (compact ? 5 : width < 1024 ? 10 : 16)) break;
     }
     for (; i < tagEls.length; i++) tagEls[i].hidden = true;
+    for (const [id, badge] of badgeEls) {
+      const n = points.find((p) => p.id === id);
+      if (!n || !n.visible || (state.devs && !n.creator)) {
+        badge.hidden = true;
+        continue;
+      }
+      const marker = n.marker && !n.marker.hidden ? n.diameter / 2 : 0;
+      const off = Math.max(marker, n.home ? 22 : n.hub ? 13 : 9) + (compact ? 7 : 9);
+      const x = n.x + off * 0.8;
+      const y = n.y - off * 0.8;
+      badge.hidden = x < 0 || y < 0 || x > width || y > height;
+      badge.style.transform =
+        'translate(-50%,-50%) translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
+    }
   }
 
   function animate(ts) {
@@ -1030,6 +1070,10 @@ export function createScene(el, handlers) {
     pointerup: release,
     pointercancel: release,
     pointerleave: () => hovered(null),
+    dblclick: (e) => {
+      const target = hit(e);
+      if (target && handlers.toggle) handlers.toggle(target.id);
+    },
     wheel,
     contextmenu: (e) => e.preventDefault(),
     webglcontextlost: (e) => {
@@ -1045,6 +1089,13 @@ export function createScene(el, handlers) {
       return tourStop(route, progress);
     },
     set(next) {
+      const badgesChanged =
+        'badges' in next &&
+        (next.badges?.size !== state.badges?.size ||
+          [...(next.badges || [])].some(([id, v]) => {
+            const old = state.badges?.get(id);
+            return !old || old.open !== v.open || old.count !== v.count;
+          }));
       const changed =
         ('identities' in next && next.identities !== state.identities) ||
         ('devs' in next && next.devs !== state.devs);
@@ -1052,6 +1103,11 @@ export function createScene(el, handlers) {
       if (changed) {
         hovered(null);
         updateContrast();
+      }
+      if (badgesChanged && builtModel) {
+        const model = builtModel;
+        builtModel = null;
+        build(model, builtExpanded, spreadTarget);
       }
     },
     home() {

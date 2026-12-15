@@ -485,6 +485,15 @@ export default function App() {
     }
   };
 
+  // Undo support: restore an earlier list of opened path scans.
+  const restorePath = (scans) => {
+    if (loading || pathRequest.current || !Array.isArray(scans)) return false;
+    setPathScans(scans);
+    setGraph((current) => buildPathGraph(pathResult, scans, current));
+    setError(null);
+    return true;
+  };
+
   const collapsePath = (id) => {
     if (loading || pathRequest.current || !pathScans.length ||
         (id != null && !openedPath.includes(id))) return false;
@@ -857,6 +866,7 @@ export default function App() {
                   openedPath={openedPath}
                   onExpandPath={expand}
                   onCollapsePath={collapsePath}
+                  onRestorePath={restorePath}
                   loading={loading || (mode === 'path' && !!expandingPath)}
                   market={market}
                   pathScans={mode === 'path' ? pathScans : null}

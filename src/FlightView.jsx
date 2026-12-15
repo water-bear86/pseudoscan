@@ -305,8 +305,11 @@ function WalletView({
   rpcUrl,
   onExpandPath,
   onCollapsePath,
+  onRestorePath,
   openedPath,
   loading,
+  market,
+  pathScans,
 }) {
   const el = useRef(null),
     scene = useRef(null),
@@ -333,6 +336,8 @@ function WalletView({
   const [showList, setShowList] = useState(false);
   const [side, setSide] = useState(0);
   const [layer, setLayer] = useState(0);
+  const [undoStack, setUndoStack] = useState([]);
+  const knownKids = useRef(new Map());
 
   const base = useMemo(
     () =>
@@ -472,6 +477,52 @@ function WalletView({
     if (next >= 1) setPlaying(false);
   }
 
+  const snapshot = () =>
+    graph ? { path: [...(pathScans || [])] } : { branches: [...branches] };
+  const remember = () => setUndoStack((prev) => [...prev.slice(-19), snapshot()]);
+  function undo() {
+    const last = undoStack.at(-1);
+    if (!last || busy.current || loading) return;
+    manual();
+    setUndoStack((prev) => prev.slice(0, -1));
+    if (graph) onRestorePath?.(last.path);
+    else setBranches(last.branches);
+    setNote('Undid the last branch change.');
+  }
+  function toggle(id) {
+    if (!id || busy.current || loading) return;
+    if (!graph && id === center) return;
+    if (expanded.has(id)) collapse(id);
+    else expand(id);
+  }
+  function collapseLayer(id) {
+    const node = byId.get(id);
+    if (!node || busy.current || loading) return;
+    const depth = Math.abs(node.layer || 0);
+    const scans = graph ? pathScans || [] : branches;
+    const layerOf = (scanId) => byId.get(scanId)?.layer ?? 0;
+    const targets = scansAtOrBeyond(scans, layerOf, Math.max(1, depth)).filter((x) => graph || x !== center);
+    if (!targets.length) {
+      setNote('Nothing is expanded at this layer or beyond.');
+      return;
+    }
+    remember();
+    manual();
+    setShowList(false);
+    if (graph) {
+      let kept = [...scans];
+      for (const t of targets)
+        if (kept.some((row) => row.address === t))
+          kept = reachableBranches(path || [], kept, t, (row) => (row.nodes || []).map((n) => n.id?.id ?? n.id));
+      onRestorePath?.(kept);
+    } else {
+      let rows = branches;
+      for (const t of targets) if (rows.some((row) => row.address === t)) rows = collapseFlow(flow, rows, t);
+      setBranches(rows);
+    }
+    setNote('Collapsed everything from layer ' + (node.layer > 0 ? '+' : '') + (node.layer || 0) + ' outward.');
+  }
+
   async function expand(id) {
     if (!id || busy.current || loading || expanded.has(id)) return;
     if (wide || (started && !replay)) manual();
@@ -481,15 +532,22 @@ function WalletView({
     const token = epoch.current;
     try {
       if (graph) {
-        await onExpandPath(id);
+        remember();
+        const ok = await onExpandPath(id);
+        if (ok === false) setUndoStack((prev) => prev.slice(0, -1));
         return;
       }
       const row = withLabels(await getNeighborsOf(id, rpcUrl));
       if (epoch.current !== token) return;
+      knownKids.current.set(
+        id,
+        new Set([...(row.inflows || []), ...(row.outflows || [])].map((n) => n.address).filter((a) => a !== id)).size,
+      );
       if (!row.inflows.length && !row.outflows.length) {
         setNote('No transfers returned. Check the RPC or try again.');
         return;
       }
+      remember();
       setBranches((prev) => (prev.some((b) => b.address === id) ? prev : [...prev, row]));
       lookupNames(flowIds(row), getNames, () => epoch.current === token).then((names) => {
         if (epoch.current !== token) return;
@@ -505,6 +563,7 @@ function WalletView({
 
   function collapse(id) {
     if (busy.current || loading) return;
+    remember();
     manual();
     setNote('');
     setShowList(false);
@@ -550,6 +609,7 @@ function WalletView({
     reset,
     layer: setLayer,
     expand,
+    toggle,
     hover: (id, x, y, node) => setHover(id ? { id, x, y, node } : null),
   };
   useEffect(() => {
@@ -559,7 +619,7 @@ function WalletView({
     const change = () => setReduced(motion.matches);
     motion.addEventListener('change', change);
     const actions = {};
-    for (const key of ['tick', 'select', 'manual', 'edge', 'failed', 'layer', 'expand', 'hover'])
+    for (const key of ['tick', 'select', 'manual', 'edge', 'failed', 'layer', 'expand', 'hover', 'toggle'])
       actions[key] = (...args) => latest.current[key](...args);
     try {
       scene.current = createScene(el.current, actions);
@@ -587,6 +647,30 @@ function WalletView({
   useEffect(() => {
     scene.current?.build(model, expanded, spread);
   }, [model, expanded, spread]);
+  // +/− badges: open scans show how many accounts fold away; closed accounts
+  // show how many neighbours were seen when they were last opened.
+  const badges = useMemo(() => {
+    const map = new Map();
+    if (model.trace) return map;
+    const scans = graph ? pathScans || [] : branches;
+    const seeds = graph ? [...(path || [])] : [flow?.address, ...[...(flow?.inflows || []), ...(flow?.outflows || [])].map((n) => n.address)];
+    for (const n of model.nodes) {
+      const address = n.address || n.id;
+      if (!graph && address === center) continue;
+      if (expanded.has(address)) {
+        if (!scans.some((row) => row.address === address)) continue;
+        map.set(n.id, { open: true, count: hiddenByCollapse(seeds, scans, address) });
+      } else {
+        map.set(n.id, { open: false, count: knownKids.current.get(address) || 0 });
+      }
+    }
+    return map;
+    // knownKids is a ref filled as expansions complete; branches/pathScans change alongside it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model, expanded, graph, pathScans, branches, flow, center, path]);
+  useEffect(() => {
+    scene.current?.set({ badges });
+  }, [badges, model]);
   useEffect(() => {
     scene.current?.set({
       wide,
@@ -598,6 +682,7 @@ function WalletView({
       focus: picked,
       tour: started && !replay ? progress : null,
       event: currentEvent,
+      badges,
       phase: progress === 1 ? 1 : (progress * count) % 1,
     });
   }, [
@@ -613,6 +698,7 @@ function WalletView({
     progress,
     count,
     currentEvent,
+    badges,
   ]);
 
   const devCount = nodes.filter((n) => n.creator?.label).length;
@@ -734,6 +820,12 @@ function WalletView({
             <button type="button" disabled={!!pending || loading} onClick={() => collapse(null)}>
               <Icon name="fold" size={14} />
               Collapse all
+            </button>
+          )}
+          {undoStack.length > 0 && (
+            <button type="button" className="map-undo" disabled={!!pending || loading} onClick={undo} title="Undo the last expand or collapse">
+              <Icon name="reset" size={14} />
+              Undo
             </button>
           )}
           {devs && !checking && incomplete && (
@@ -909,6 +1001,24 @@ function WalletView({
               ? 'Expanding…'
               : origin ? 'Origin wallet' : canFold ? 'Collapse branch' : 'Expand branches'}
           </button>
+          {canFold && Math.abs(active.layer || 0) >= 1 && (
+            <button
+              type="button"
+              className="map-expand map-fold-layer"
+              disabled={!!pending || loading}
+              onClick={() => collapseLayer(active.id)}
+              title="Collapse every opened branch at this layer or further out"
+            >
+              <Icon name="fold" size={15} />
+              Collapse to this layer
+            </button>
+          )}
+          {!canFold && undoStack.length > 0 && (
+            <button type="button" className="map-expand map-fold-layer" disabled={!!pending || loading} onClick={undo}>
+              <Icon name="reset" size={15} />
+              Undo last change
+            </button>
+          )}
           {active.source && !active.creator && (
             <div className="map-row">
               <small>
