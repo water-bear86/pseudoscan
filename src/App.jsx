@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import GraphCanvas from './GraphCanvas.jsx';
 import FlowView from './FlowView.jsx';
 import Inspector from './Inspector.jsx';
@@ -24,6 +24,26 @@ import { reachableBranches } from './flight/graph.js';
 const ReplayView = lazy(() => import('./ReplayView.jsx'));
 const FlightView = lazy(() => import('./FlightView.jsx'));
 const isName = (s) => /\.(sol|sns)$/i.test(s.trim());
+const loadingMessages = {
+  wallet: 'Reading wallet transfers…',
+  transaction: 'Reading transaction…',
+  mint: 'Checking the token launch…',
+  path: 'Searching for a link…',
+  replay: 'Reading pool trades from CoinGecko…',
+};
+
+function replayPath(mint, { at, mode, group, selected }) {
+  const params = new URLSearchParams({ replay: mint });
+  if (at) params.set('at', at);
+  if (mode) params.set('view', mode);
+  if (group) {
+    params.set('side', group.side);
+    params.set('group', group.time);
+  }
+  if (selected) params.set('wallet', selected);
+  return '/?' + params;
+}
+
 const hostOf = (u) => {
   try {
     return new URL(u).host;
@@ -40,12 +60,25 @@ export default function App() {
   const [replayVersion, setReplayVersion] = useState(0);
   const replayRequest = useRef(null);
   const replayMode = mode === 'replay';
-  const [trace, setTrace] = useState(null);
+  const [trail, setTrail] = useState([]);
+  const receipt = trail.at(-1);
+  const trace = receipt?.trace;
+  const previous = trail.at(-2);
   const [mintQuery, setMintQuery] = useState('');
   const [launchResult, setLaunchResult] = useState(null);
+  const [funding, setFunding] = useState(null);
+  const reportView = useRef(null);
+  const reportScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (mode === 'mint' && reportView.current) {
+      reportView.current.scrollTop = reportScroll.current;
+      reportScroll.current = 0;
+    }
+  }, [mode, launchResult]);
   const displayTrace = mode === 'explore' && !!trace;
   const [addr, setAddr] = useState('');
-  const inputValue = replayMode ? replayQuery : mode === 'mint' ? mintQuery : addr;
+  const [addrA, setAddrA] = useState('');
+  const inputValue = replayMode ? replayQuery : mode === 'mint' ? mintQuery : mode === 'path' ? addrA : addr;
   const target = searchTarget(inputValue, replayMode ? 'mint' : mode);
   const [addrB, setAddrB] = useState('');
   const [graph, setGraph] = useState(null);
@@ -56,8 +89,12 @@ export default function App() {
   const pathRequest = useRef(null);
   const [selectedId, setSelected] = useState(null);
   const selected = selectedId && graph?.nodes.find((n) => n.id === selectedId);
-  const [loading, setLoading] = useState(false);
+  const [task, setTask] = useState(null);
+  const loading = !!task;
   const [progress, setProgress] = useState(null);
+  const loadingMessage = task === 'path' && progress?.walletsExplored != null
+    ? `Exploring ${progress.walletsExplored} wallets · ${progress.nodes || 0} nodes`
+    : loadingMessages[task];
   const [error, setError] = useState(null);
   const [rpcUrl, setRpcUrl] = useState(() =>
     import.meta.env.PROD ? '' : localStorage.getItem('psuedo.rpcUrl') || '',
@@ -79,7 +116,8 @@ export default function App() {
   const version = useRef(0);
   useEffect(() => {
     const focus = (e) => {
-      if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(e.target.tagName)) {
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey &&
+          !e.target.isContentEditable && !e.target.closest?.('input, textarea, select')) {
         e.preventDefault();
         search.current?.focus();
       }
@@ -202,13 +240,15 @@ export default function App() {
     clearPath();
     setMode('explore');
     setAddr('');
+    setAddrA('');
     setAddrB('');
     setMintQuery('');
     setReplay(null);
     setReplayQuery('');
     replayMemory.current = {};
     setLaunchResult(null);
-    setTrace(null);
+    setFunding(null);
+    setTrail([]);
     setFlow(null);
     setBranches([]);
     setProfiles({});
@@ -220,53 +260,117 @@ export default function App() {
     window.history.replaceState(null, '', '/');
   }
 
-  const loadFlow = async (address) => {
-    window.history.replaceState(null, '', '/');
-    setTrace(null);
-    const id = ++version.current;
-    setLoading(true);
+  function switchTab(next) {
+    const path = next === 'mint' && launchResult ? '/token/' + launchResult.mint
+      : next === 'replay' && replay ? replayPath(replay.mint, replayMemory.current)
+      : next === 'explore' && trace ? '/?tx=' + trace.signature : '/';
+    window.history.replaceState(null, '', path);
+    setMode(next);
     setError(null);
-    clearPath();
+  }
+
+  // Receipt jumps stay local to this investigation. Keep the starting view
+  // and at most eight receipts, without adding wallet data to browser storage.
+  function receiptParents() {
+    if (landing) return [];
+    if (displayTrace) {
+      return trail[0].trace ? trail.slice(-7) : [trail[0], ...trail.slice(1).slice(-7)];
+    }
+    const origin = { mode, addr: mode === 'explore' || trace ? center : addr };
+    if (replayMode) return [{
+      ...origin, label: 'Replay', replay, memory: { ...replayMemory.current },
+    }];
+    if (mode === 'mint') return [{
+      ...origin, label: 'Token report', launchResult, funding, scroll: reportView.current?.scrollTop || 0,
+    }];
+    if (mode === 'path') return [{
+      ...origin, label: 'Find a link', pathResult, pathScans, graph, addrA, addrB, selectedId,
+    }];
+    return [{ ...origin, label: 'Wallet graph' }];
+  }
+
+  function leaveReceipt() {
+    if (loading) return;
+    if (!previous) return home();
+    let path = '/';
+    setTrail(previous.trace ? trail.slice(0, -1) : []);
+    setAddr(previous.trace?.signature || previous.addr);
+    if (previous.trace) {
+      path = '/?tx=' + previous.trace.signature;
+    } else if (previous.mode === 'replay') {
+      replayMemory.current = previous.memory;
+      setReplay(previous.replay);
+      setReplayQuery(previous.replay.mint);
+      path = replayPath(previous.replay.mint, previous.memory);
+    } else if (previous.mode === 'mint') {
+      setLaunchResult(previous.launchResult);
+      setMintQuery(previous.launchResult.mint);
+      setFunding(previous.funding);
+      reportScroll.current = previous.scroll;
+      path = '/token/' + previous.launchResult.mint;
+    } else if (previous.mode === 'path') {
+      clearPath();
+      setPathResult(previous.pathResult);
+      setPathScans(previous.pathScans);
+      setGraph(previous.graph);
+      setAddrA(previous.addrA);
+      setAddrB(previous.addrB);
+      setSelected(previous.selectedId);
+    }
+    window.history.replaceState(null, '', path);
+    setMode(previous.mode);
+    setError(null);
+  }
+
+  const loadFlow = async (address) => {
+    const id = ++version.current;
+    setTask('wallet');
+    setError(null);
     try {
       const n = await getNeighborsOf(address, rpcParam);
       if (id !== version.current) return null;
+      const labeled = withLabels(n);
+      window.history.replaceState(null, '', '/');
+      setTrail([]);
+      setMode('explore');
+      setAddr(address);
       clearMarket();
       setGeneration(id);
       setCenter(address);
       setBranches([]);
-      const labeled = withLabels(n);
       setFlow(labeled);
       // Render local labels immediately, then add optional primary domains.
       lookupNames(flowIds(n), getNames, () => id === version.current).then((names) => {
         if (id === version.current) setFlow(withLabels(labeled, names));
       });
 
-      return labeled.centerName || null;
+      return { address, name: labeled.centerName || null };
     } catch (e) {
-      setError(e.message);
+      if (id === version.current) setError(e.message);
       return null;
     } finally {
-      setLoading(false);
+      if (id === version.current) setTask(null);
     }
   };
 
   const recenter = async (address) => {
+    if (loading) return;
     setPending({ address });
-    const name = await loadFlow(address);
+    const item = await loadFlow(address);
     setPending(null);
+    if (!item) return;
     setHistory((h) => {
       const last = h[h.length - 1];
       if (last && last.address === address) return h;
-      return [...h, { address, name }];
+      return [...h, item];
     });
   };
 
   const jumpTo = async (idx) => {
     const target = history[idx];
-    if (!target) return;
-    setHistory((h) => h.slice(0, idx + 1));
+    if (!target || loading) return;
     setPending({ address: target.address });
-    await loadFlow(target.address);
+    if (await loadFlow(target.address)) setHistory((h) => h.slice(0, idx + 1));
     setPending(null);
   };
 
@@ -275,38 +379,37 @@ export default function App() {
     if (!id) return setError('Enter a Solana token mint.');
     const seq = ++version.current;
     const launch = kind === 'mint';
-    setMode(launch ? 'mint' : 'explore');
     setError(null);
-    setLoading(true);
-    setSelected(null);
-    if (launch) {
-      setMintQuery(id);
-      if (!proof) {
-        window.history.replaceState(null, '', '/');
-        setLaunchResult(null);
-      }
-    } else {
-      window.history.replaceState(null, '', '/');
-      setAddr(id);
-      setTrace(null);
-    }
+    setTask(kind);
     try {
       const response = launch ? await getLaunch(id, rpcParam, proof) : await getTrace(id, rpcParam);
       if (version.current !== seq) return;
       const route = launch ? '/token/' : '/?tx=';
       window.history.replaceState(null, '', route + encodeURIComponent(id));
-      if (launch) setLaunchResult(response);
-      else {
-        setTrace(response);
-        setHistory([]);
+      if (launch) {
+        setMode('mint');
+        setMintQuery(id);
+        setLaunchResult(response);
+        setFunding(null);
+      } else {
+        setMode('explore');
+        setAddr(id);
+        if (displayTrace && id === trace.signature) {
+          setTrail([...trail.slice(0, -1), { ...receipt, trace: response }]);
+        } else {
+          setTrail([...receiptParents(), {
+            label: 'Previous transaction', trace: response, mode: 'explore', memory: { current: {} },
+          }]);
+        }
       }
     } catch (e) {
       if (version.current === seq) setError(e.message);
     } finally {
-      if (version.current === seq) setLoading(false);
+      if (version.current === seq) setTask(null);
     }
   };
   async function loadReplay(mint, params) {
+    if (loading) return;
     if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint || '')) {
       setError('Paste a Solana token mint or Pump.fun coin link.');
       return;
@@ -314,12 +417,8 @@ export default function App() {
     const controller = new AbortController();
     replayRequest.current?.abort();
     replayRequest.current = controller;
-    if (!params) window.history.replaceState(null, '', '/?replay=' + encodeURIComponent(mint));
-    setReplay(null);
-    setReplayQuery(mint);
-    setMode('replay');
     setError(null);
-    setLoading(true);
+    setTask('replay');
     try {
       const data = await getReplay(mint, 1, controller.signal);
       if (controller.signal.aborted) return;
@@ -332,6 +431,9 @@ export default function App() {
         group: ['buy', 'sell'].includes(side) && Number.isSafeInteger(time) && time > 0 ? { side, time } : null,
         selected: selected && data.trades.some(t => t.address === selected) ? selected : null,
       };
+      if (!params) window.history.replaceState(null, '', '/?replay=' + encodeURIComponent(mint));
+      setMode('replay');
+      setReplayQuery(mint);
       setReplayVersion(v => v + 1);
       setReplay(data);
     } catch (e) {
@@ -339,19 +441,17 @@ export default function App() {
     } finally {
       if (replayRequest.current === controller) {
         replayRequest.current = null;
-        setLoading(false);
+        setTask(null);
       }
     }
   }
 
   const traceId = (id) => lookup('transaction', id);
   const openMint = (id) => lookup('mint', id);
-  const openWallet = (id) => {
+  const openWallet = async (id) => {
     if (loading) return;
-    setMode('explore');
-    setAddr(id);
-    setHistory([]);
-    loadFlow(id);
+    const item = await loadFlow(id);
+    if (item) setHistory([item]);
   };
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -359,24 +459,35 @@ export default function App() {
     const mint = params.get('mint') || location.pathname.match(/^\/token\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/)?.[1];
     if (params.has('replay')) {
       setMode('replay');
+      setReplayQuery(params.get('replay'));
       loadReplay(params.get('replay'), params);
-    } else if (tx) traceId(tx);
-    else if (mint) openMint(mint);
+    } else if (tx) {
+      setAddr(tx);
+      traceId(tx);
+    } else if (mint) {
+      setMode('mint');
+      setMintQuery(mint);
+      openMint(mint);
+    }
   }, []);
 
   const run = async () => {
     if (replayMode) return loadReplay(target?.kind === 'mint' ? target.id : null);
-    let a = addr.trim();
-    let b = addrB.trim();
-    if (mode !== 'path') {
+    let a = target?.id;
+    let b;
+    if (mode === 'path') {
+      const destination = searchTarget(addrB);
+      if (target?.kind !== 'wallet' || destination?.kind !== 'wallet')
+        return setError('Use wallet addresses, .sol names or mainnet wallet links.');
+      b = destination.id;
+      if (!a || !b) return setError('Enter both wallet addresses.');
+    } else {
       if (!target) return setError('Use a mainnet Solscan, Solana Explorer or Pump.fun link.');
       if (mode === 'mint' && target.kind !== 'mint')
         return setError('Paste the token mint first. You can verify a transaction in the report.');
       if (target.kind !== 'wallet') return lookup(target.kind, target.id);
-      a = target.id;
       if (!a) return setError('Enter a Solana wallet address, .sol name or transaction ID.');
     }
-    if (mode === 'path' && (!a || !b)) return setError('Enter both addresses');
     if (
       [a, ...(mode === 'path' ? [b] : [])].some(
         (key) => !isName(key) && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(key),
@@ -385,20 +496,18 @@ export default function App() {
       return setError('Check the Solana address, transaction ID or .sol name.');
 
     setError(null);
-    clearPath();
 
     try {
       if (mode === 'explore') {
         let r = a;
         if (isName(a)) {
-          setLoading(true);
+          setTask('wallet');
           r = await resolveName(a);
           if (!r) throw new Error(`Could not resolve "${a}"`);
         }
-        const name = await loadFlow(r);
-        setHistory([{ address: r, name }]);
+        await openWallet(r);
       } else {
-        setLoading(true);
+        setTask('path');
         setProgress(null);
         if (isName(a)) {
           const r = await resolveName(a);
@@ -415,16 +524,17 @@ export default function App() {
           { from: a, to: b, maxDepth: 1, rpcUrl: rpcParam },
           setProgress,
         );
+        const g = buildPathGraph(r);
+        clearPath();
         clearMarket();
         setPathResult(r);
-        const g = buildPathGraph(r);
         setGraph(g);
         resolveGraphNames(g);
       }
     } catch (e) {
       setError(e.message);
     } finally {
-      setLoading(false);
+      setTask(null);
       setProgress(null);
     }
   };
@@ -450,12 +560,6 @@ export default function App() {
     } catch {
       /* names are best-effort */
     }
-  };
-
-  const crawlFrom = (id) => {
-    setAddr(id);
-    setMode('explore');
-    loadFlow(id).then((name) => setHistory([{ address: id, name }]));
   };
 
   const expand = async (id) => {
@@ -500,11 +604,12 @@ export default function App() {
   };
 
   const pathTo = (id) => {
+    if (loading) return;
     setAddrB(id);
-    setMode('path');
+    switchTab('path');
   };
 
-  const root = graph?.root || addr;
+  const root = graph?.root || addrA;
   const display3d = spatial && (mode === 'explore' || (mode === 'path' && !!pathResult?.found));
   const flatFlow = useMemo(
     () => (!display3d && flow ? withLabels(flow, profiles) : flow),
@@ -514,6 +619,15 @@ export default function App() {
     setSpatial(false);
     setError('3D needs WebGL 2. Showing the 2D view.');
   };
+  const status = loading && (
+    <div className={landing ? 'search-loading' : 'overlay search-pending'} role="status">
+      {!landing && <div className="spinner" />}
+      <span>{loadingMessage}</span>
+      {task === 'replay' && (
+        <button type="button" onClick={() => replayRequest.current?.abort()}>Cancel</button>
+      )}
+    </div>
+  );
 
   return (
     <div className={'app psuedo' + (display3d ? ' spatial' : '') + (landing ? ' landing' : '')}>
@@ -555,8 +669,8 @@ export default function App() {
           )}
           <nav className="ps-tabs" aria-label="Search type">
             {[
-              ['explore', landing ? 'Trace funds' : 'Explore'],
-              ['path', landing ? 'Find a link' : 'Find link'],
+              ['explore', 'Explore'],
+              ['path', 'Find a link'],
               ['mint', 'FindMyRugger'],
               ['replay', 'Replay'],
             ].map(([id, label]) => (
@@ -564,19 +678,7 @@ export default function App() {
                 key={id}
                 aria-pressed={mode === id}
                 disabled={loading}
-                onClick={() => {
-                  if (id === 'path' && trace && addr === trace.signature) setAddr('');
-                  if (id === 'explore' && trace) setAddr(trace.signature);
-                  if (id !== mode) {
-                    const path = id === 'mint' && launchResult ? '/token/' + launchResult.mint
-                      : id === 'replay' && replay ? '/?replay=' + replay.mint
-                      : id === 'explore' && trace ? '/?tx=' + trace.signature : '/';
-                    window.history.replaceState(null, '', path);
-                  }
-                  setMode(id);
-                  setError(null);
-                  setSelected(null);
-                }}
+                onClick={() => switchTab(id)}
               >
                 {label}
               </button>
@@ -584,6 +686,10 @@ export default function App() {
           </nav>
           <form
             className="ps-search"
+            onChange={() => setError(null)}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
             onSubmit={(e) => {
               e.preventDefault();
               if (!loading) run();
@@ -613,13 +719,12 @@ export default function App() {
                         : 'Wallet or transaction ID'
                 }
                 value={inputValue}
-                onChange={(e) =>
-                  replayMode
-                    ? setReplayQuery(e.target.value)
-                    : mode === 'mint'
-                      ? setMintQuery(e.target.value)
-                      : setAddr(e.target.value)
-                }
+                readOnly={loading}
+                onChange={(e) => {
+                  const change = replayMode ? setReplayQuery : mode === 'mint' ? setMintQuery
+                    : mode === 'path' ? setAddrA : setAddr;
+                  change(e.target.value);
+                }}
                 placeholder={
                   mode === 'mint'
                     ? 'Token mint, Pump.fun or Solscan link'
@@ -637,6 +742,7 @@ export default function App() {
               <input
                 aria-label="Destination address"
                 value={addrB}
+                readOnly={loading}
                 onChange={(e) => setAddrB(e.target.value)}
                 placeholder="To wallet"
                 spellCheck="false"
@@ -654,12 +760,7 @@ export default function App() {
                       : 'Trace'}
             </button>
           </form>
-          {replayMode && loading && (
-            <div className="replay-loading" role="status">
-              Reading pool trades from CoinGecko…
-              <button type="button" onClick={() => replayRequest.current?.abort()}>Cancel</button>
-            </div>
-          )}
+          {landing && status}
           {landing && error && (
             <div role="alert" className="landing-error">
               {error}
@@ -804,16 +905,19 @@ export default function App() {
                   key={replayVersion}
                   data={replay}
                   memory={replayMemory}
+                  blocked={loading}
                   onData={setReplay}
                   onTrace={traceId}
                   onWallet={openWallet}
                 />
               </Suspense>
             ) : mode === 'mint' ? (
-              <section className="rug-view" aria-label="Token creator lookup">
+              <section className="rug-view" aria-label="Token creator lookup" ref={reportView}>
                 <RugReport
                   key={launchResult.mint + ':' + (launchResult.signature || '')}
                   result={launchResult}
+                  funding={funding?.result === launchResult && funding.rpcUrl === rpcParam ? funding.report : null}
+                  onFunding={(report) => setFunding({ report, result: launchResult, rpcUrl: rpcParam })}
                   onReplay={loadReplay}
                   cgKey={cgParam}
                   rpcUrl={rpcParam}
@@ -836,7 +940,9 @@ export default function App() {
                   spatial={spatial}
                   rpcUrl={rpcParam}
                   onFallback={fallback}
-                  onExit={home}
+                  onExit={leaveReceipt}
+                  exitLabel={previous?.label}
+                  traceMemory={receipt.memory}
                   onTrace={traceId}
                   onWallet={openWallet}
                   onMint={openMint}
@@ -905,22 +1011,7 @@ export default function App() {
                 </div>
               </>
             )}
-            {loading && mode === 'explore' && target?.kind === 'transaction' && (
-              <div className="overlay" role="status">
-                <div className="spinner" />
-                <div className="overlay-text">Reading transaction…</div>
-              </div>
-            )}
-            {loading && mode === 'path' && (
-              <div className="overlay">
-                <div className="spinner" />
-                <div className="overlay-text">
-                  {progress?.walletsExplored != null
-                    ? `Exploring ${progress.walletsExplored} wallets · ${progress.nodes || 0} nodes`
-                    : 'Searching for a link…'}
-                </div>
-              </div>
-            )}
+            {!pending && status}
           </div>
 
           {!display3d && !displayTrace && mode !== 'mint' && !replayMode && (
@@ -955,7 +1046,7 @@ export default function App() {
               node={selected}
               neighbors={neighbors}
               onClose={() => setSelected(null)}
-              onCrawlHere={crawlFrom}
+              onCrawlHere={openWallet}
               onPathTo={pathTo}
               onExpand={expand}
               onCollapse={collapsePath}
@@ -1024,10 +1115,10 @@ function rugDate(seconds) {
 
 function GeckoCredit() {
   return <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank"
-    rel="noreferrer">Data by Coingecko API ↗</a>;
+    rel="noreferrer">Data by CoinGecko API ↗</a>;
 }
 
-function RugReport({ result, onVerify, onWallet, onTrace, onReplay, rpcUrl, cgKey }) {
+function RugReport({ result, funding, onFunding, onVerify, onWallet, onTrace, onReplay, rpcUrl, cgKey }) {
   const { mint, creator, signature, platformCreator, indexedDev, mintEvidence, platform } = result;
   const verified = result.signed === true && !!creator && !!signature;
   const accounts = mintEvidence?.accounts || [];
@@ -1280,7 +1371,8 @@ function RugReport({ result, onVerify, onWallet, onTrace, onReplay, rpcUrl, cgKe
         )}
       </section>
 
-      {verified && <FundingTrace cgKey={cgKey} result={result} rpcUrl={rpcUrl} onWallet={onWallet} onTrace={onTrace} />}
+      {verified && <FundingTrace cgKey={cgKey} result={result} rpcUrl={rpcUrl} onWallet={onWallet}
+        onTrace={onTrace} report={funding} onReport={onFunding} />}
       {verified && (
         <section className="rug-history">
           <h2>Other launches {launches.length > 0 && <small>{launches.length}</small>}</h2>
@@ -1445,8 +1537,7 @@ function RugMarket({ mint, roles, originator, onWallet, onMap, onReplay, cgKey }
   );
 }
 
-function FundingTrace({ result, cgKey, rpcUrl, onWallet, onTrace }) {
-  const [report, setReport] = useState(null);
+function FundingTrace({ result, cgKey, rpcUrl, onWallet, onTrace, report, onReport }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [pnlMap, setPnlMap] = useState({});
@@ -1454,7 +1545,6 @@ function FundingTrace({ result, cgKey, rpcUrl, onWallet, onTrace }) {
   const { mint, signature, creator } = result;
   useEffect(() => {
     setPnlMap({});
-    setReport(null);
     setError('');
     setLoading(false);
     return () => request.current?.abort();
@@ -1482,7 +1572,7 @@ function FundingTrace({ result, cgKey, rpcUrl, onWallet, onTrace }) {
       const data = await getFunding(mint, signature, rpcUrl, controller.signal);
       if (controller.signal.aborted) return;
       if (data?.creator !== creator) throw new Error('The receipt does not match this creator.');
-      setReport(data);
+      onReport(data);
     } catch (e) {
       if (!controller.signal.aborted) setError(e.message || 'Could not load funding history.');
     } finally {

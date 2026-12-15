@@ -244,9 +244,78 @@ test('path layers honor the route and place secondary branches without implying 
   );
 });
 
-import { layout, routeIds } from '../src/flight/scene.js';
+import { graphPointers, layout, routeIds } from '../src/flight/scene.js';
 import { createCameraRig, STEP, tourPoint, tourStop } from '../src/flight/camera.js';
 import { CubicBezierCurve3, PerspectiveCamera, LineCurve3, Vector3 } from 'three';
+
+function pointerHarness() {
+  const actions = [];
+  const record = name => (...values) => actions.push([name, ...values]);
+  const state = { orbit: false, dragging: false };
+  const handlers = graphPointers({
+    state, hit: e => e.targetId ? { id: e.targetId } : null, hovered: () => {},
+    manual: record('manual'), select: record('select'), pan: record('pan'),
+    orbit: record('orbit'), zoom: record('zoom'),
+  });
+  function send(type, clientX, props = {}) {
+    handlers[type]({
+      type, pointerId: 1, pointerType: 'mouse', clientX, clientY: 0, button: 0,
+      currentTarget: { setPointerCapture() {} }, targetId: 'wallet', ...props,
+    });
+  }
+  return { actions, state, send };
+}
+
+test('a primary tap inspects its original wallet, a background tap clears, and drags only navigate', () => {
+  const { actions, send } = pointerHarness();
+  send('pointerdown', 10);
+  send('pointerup', 11);
+  send('pointerdown', 10, { button: 2 });
+  send('pointerup', 10, { button: 2 });
+  send('pointerdown', 10);
+  send('pointerup', 12, { targetId: 'other' });
+  send('pointerdown', 10);
+  send('pointermove', 80);
+  send('pointerup', 80);
+  send('pointerdown', 10, { targetId: null });
+  send('pointerup', 10, { targetId: null });
+  assert.deepEqual(actions, [['select', 'wallet'], ['manual'], ['pan', 70, 0], ['select', null]]);
+});
+
+test('a pinch continues from the surviving finger and never triggers a tap on release', () => {
+  const { actions, state, send } = pointerHarness();
+  const first = { pointerType: 'touch' };
+  const second = { pointerType: 'touch', pointerId: 2 };
+  send('pointerdown', 10, first);
+  send('pointerdown', 30, second);
+  send('pointermove', 50, second);
+  send('pointerup', 10, first);
+  send('lostpointercapture', 10, first);
+  send('pointermove', 53, second);
+  send('pointerup', 53, second);
+  assert.equal(state.dragging, false);
+  assert.deepEqual(actions, [['manual'], ['zoom', 2], ['pan', 3, 0]]);
+  send('pointerdown', 10, first);
+  send('pointermove', 17, first);
+  send('pointerup', 17, first);
+  assert.deepEqual(actions.at(-1), ['select', 'wallet']);
+});
+
+test('lost and cancelled pointers do not select or interfere with the next alternate drag', () => {
+  const { actions, state, send } = pointerHarness();
+  send('pointerdown', 10);
+  send('pointercancel', 10);
+  send('pointerdown', 10, { shiftKey: true });
+  send('pointermove', 40);
+  send('lostpointercapture', 40);
+  send('pointerup', 40);
+  assert.equal(state.dragging, false);
+  state.orbit = true;
+  send('pointerdown', 10, { button: 2 });
+  send('pointermove', 15);
+  send('pointerup', 15, { button: 2 });
+  assert.deepEqual(actions, [['manual'], ['orbit', 30, 0], ['manual'], ['pan', 5, 0]]);
+});
 
 test('adding sibling layers cannot move existing accounts, including two-way links', () => {
   const scan = (center, left, right) =>

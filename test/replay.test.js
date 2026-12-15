@@ -180,6 +180,25 @@ test('Replay isolates a second, rewinds to the group’s prior buy, and expires 
   ]);
 });
 
+test('Returning to a receipt second keeps the isolated sellers, pinned wallet and exact trade after history grows', () => {
+  const trades = [
+    row(40, a, 'buy', 2), row(41, b, 'buy', 5),
+    row(60, a, 'sell', 3), row(60, b, 'sell', 6), row(60, c, 'buy', 9),
+    row(120, c, 'buy', 10),
+  ];
+  const saved = { at: 60, selected: a, group: { side: 'sell', time: 60 } };
+  for (const history of [trades, [row(2, d, 'buy', 30), ...trades]]) {
+    const { frames, peak } = timeline(history);
+    const index = atTime(frames, saved.at, peak);
+    const members = groupAt(frames, saved.group);
+    const activity = snapshot(frames, index, members, saved.selected);
+    assert.equal(frames[index].time, 60);
+    assert.deepEqual(activity.trades.map((trade) => trade.address), [b, a]);
+    assert.equal(activity.nodes[0].address, a);
+    assert.equal(frames[previousBuy(frames, index, members)].time, 41);
+  }
+});
+
 test('Activity pins an expired selection without counting it or inventing trades', () => {
   const { frames } = timeline([
     row(5, a, 'buy', 10),

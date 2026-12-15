@@ -298,13 +298,17 @@ function HolderMap({ holders: { mint, token, signer }, onClose, onWallet }) {
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
-    const escape = event => { if (event.key === 'Escape') close.current(); };
+    const escape = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing) return;
+      event.preventDefault();
+      close.current();
+    };
     window.addEventListener('keydown', escape);
     const noop = () => {};
     try {
       scene.current = createScene(el.current, {
         tick:noop, manual:noop, select:id => select(id === mint ? null : id),
-        layer:noop, edge:noop, expand:noop, failed:() => setMissing(true),
+        layer:noop, failed:() => setMissing(true),
       });
       // Reserve the same first-hop space as Flight, keeping orbit and zoom under user control.
       scene.current.build(model, new Set(), 1);
@@ -321,7 +325,7 @@ function HolderMap({ holders: { mint, token, signer }, onClose, onWallet }) {
         <div className="map-kicker"><i />Holdings · {token.symbol || short(mint)}</div>
         <div className="hold-title">{total != null ? percent(total) + ' in ' : ''}{rows.length} addresses</div>
         <div className="hold-sub">Size shows supply share. Lines connect holders to the mint.</div>
-        <a className="gecko-credit" target="_blank" rel="noreferrer" href="https://www.coingecko.com/en/api">Data by Coingecko API ↗</a>
+        <a className="gecko-credit" target="_blank" rel="noreferrer" href="https://www.coingecko.com/en/api">Data by CoinGecko API ↗</a>
       </div>
       <div className="hold-tools">
         <button onClick={onClose}>← Back</button>
@@ -368,7 +372,15 @@ function LensControls({ lens, choose, market, onHolders }) {
     else show(false);
   }
   const pnlCount = Object.values(market.wallets).filter(w => w.totalPnlUsd != null).length;
-  return <div className="map-lens">
+  return <div className="map-lens" onKeyDown={e => {
+    if (enter && e.key === 'Escape' && !e.isComposing) {
+      e.preventDefault();
+      ++id.current;
+      show(false);
+      wait(false);
+      setError('');
+    }
+  }}>
     <div className="lens-buttons">
       <button aria-pressed={!enter && lens === 'flow'} disabled={busy} onClick={() => { show(false); choose('flow'); }}>Flow</button>
       <button aria-pressed={!enter && lens === 'profit'} disabled={busy} onClick={() => { show(false); choose('profit'); }}>Profit</button>
@@ -383,7 +395,7 @@ function LensControls({ lens, choose, market, onHolders }) {
     </form> : <small>{market.pending ? 'Loading market data…' :
       lens === 'profit' ? (pnlCount ? pnlCount + ' wallets · Solana PnL · grey unknown' : 'Wallet PnL unavailable') :
         Object.keys(market.tokens).length ? 'Size · sampled USD at current prices' : 'No priced transfers in this sample'}</small>}
-    <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">Data by Coingecko API ↗</a>
+    <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">Data by CoinGecko API ↗</a>
   </div>;
 }
 
@@ -500,12 +512,16 @@ function WalletView({
   }
   function manual() {
     if (wide || (started && !replay)) scene.current?.hold();
-    stop();
+    // Hold the camera without losing the playhead. Sampled transfers stay
+    // highlighted while the user moves around the graph.
+    setPlaying(false);
+    if (!replay) setStarted(false);
     setWide(false);
-    scene.current?.set({ wide: false });
+    scene.current?.set({ wide: false, tour: null });
   }
   function reset() {
-    manual();
+    stop();
+    setWide(false);
     pick(null);
     setOrbit(false);
     setNote('');
@@ -580,21 +596,16 @@ function WalletView({
   }
   function select(id) {
     setCopied(false);
+    if (id) setPlaying(false);
     pick(id);
     setShowList(false);
     setNote('');
-    if (id && !started) expand(id);
   }
-  function edge(dir) {
-    if (graph) {
-      setNote('End of this path. Choose an account to expand.');
-      return;
-    }
-    const outer = dir < 0 ? min : max;
-    const candidates = nodes.filter((n) => n.layer === outer && !expanded.has(n.id));
-    const next = candidates.find((n) => n.id === picked);
-    if (next) expand(next.id);
-    else setNote('Select an account to open its next layer.');
+  function dismiss() {
+    if (showList) setShowList(false);
+    else if (picked) select(null);
+    else if (started || progress > 0) stop();
+    else reset();
   }
   function step(dir) {
     manual();
@@ -606,13 +617,13 @@ function WalletView({
     tick,
     select,
     manual,
-    edge,
+    edge: () => setNote('End of the graph · Choose a wallet, then expand its branches'),
+    holderMap,
+    dismiss,
     failed: onFallback,
     step,
     play,
-    reset,
     layer: setLayer,
-    expand,
   };
   useEffect(() => {
     const key = Symbol();
@@ -621,7 +632,7 @@ function WalletView({
     const change = () => setReduced(motion.matches);
     motion.addEventListener('change', change);
     const actions = {};
-    for (const key of ['tick', 'select', 'manual', 'edge', 'failed', 'layer', 'expand'])
+    for (const key of ['tick', 'select', 'manual', 'edge', 'failed', 'layer'])
       actions[key] = (...args) => latest.current[key](...args);
     try {
       scene.current = createScene(el.current, actions);
@@ -629,11 +640,13 @@ function WalletView({
       latest.current.failed();
     }
     const handle = (e) => {
-      if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select')) return;
       const a = latest.current;
+      if (a.holderMap || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.target.closest('input,textarea,select,[contenteditable]') &&
+          !(e.key === 'Escape' && e.target.closest('.map-pop'))) return;
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') a.step(e.key === 'ArrowLeft' ? -1 : 1);
-      else if (e.key === 'Escape') a.reset();
-      else if (e.code === 'Space' && !e.target.closest('button')) a.play();
+      else if (e.key === 'Escape' && !e.repeat) a.dismiss();
+      else if (e.code === 'Space' && !e.repeat && !e.target.closest('button,summary')) a.play();
       else return;
       e.preventDefault();
     };
@@ -716,7 +729,7 @@ function WalletView({
     ? 'Pause'
     : progress === 1
       ? 'Restart'
-      : started
+      : started || progress > 0
         ? 'Resume'
         : replay
           ? 'Replay'
@@ -732,7 +745,7 @@ function WalletView({
         className="map-viewport"
         ref={el}
         role="application"
-        aria-label="Drag to explore. Use arrow keys to move between layers, Space to play or Esc to reset."
+        aria-label={`Drag to ${orbit ? 'orbit' : 'pan'}. Select a wallet to inspect. Arrow keys move between layers, Space plays, Escape closes a panel or resets the view.`}
       />
       <div className="map-id">
         <div className="map-kicker">
@@ -837,13 +850,13 @@ function WalletView({
             scene.current.zoom(0.78);
           }}
         />
-        <Tool icon="home" title="Return to origin (Esc)" onClick={reset} />
+        <Tool icon="home" title="Return to origin" onClick={reset} />
         <Tool
           icon="fit"
           title="Fit all layers"
           aria-pressed={wide}
           onClick={() => {
-            stop();
+            manual();
             setWide(!wide);
           }}
         />
@@ -1145,10 +1158,14 @@ function WalletView({
                   )
                 ) : identities && !named ? (
                   'No labeled accounts in these layers'
-                ) : orbit ? (
-                  'Drag to orbit · Scroll to zoom'
                 ) : (
-                  'Drag to explore · Select an account to expand'
+                  <>
+                    Drag to {orbit ? 'orbit' : 'pan'} ·{' '}
+                    <span className="map-mouse-hint">
+                      {picked ? 'Shift-drag to ' + (orbit ? 'pan' : 'orbit') : 'Click a wallet to inspect'}
+                    </span>
+                    <span className="map-touch-hint">{picked ? 'Pinch to zoom' : 'Tap a wallet to inspect'}</span>
+                  </>
                 ))}
         </div>
         <div className="map-dock">
@@ -1184,7 +1201,7 @@ function WalletView({
               }}
             />
           )}
-          {started && <Tool icon="close" title="Exit playback" onClick={stop} />}
+          {(started || progress > 0) && <Tool icon="close" title="Exit playback" onClick={stop} />}
         </div>
       </div>
     </section>
@@ -1226,17 +1243,18 @@ function TraceMap({ model, selected, select, onFallback }) {
   const latest = useRef(null);
   const [wide, setWide] = useState(true);
   const [tour, setTour] = useState(null);
+  const [following, setFollowing] = useState(false);
   const [playing, setPlaying] = useState(false);
   const reduced = useRef(matchMedia('(prefers-reduced-motion: reduce)').matches);
   function manual() {
-    if (wide || tour != null) scene.current?.hold();
+    if (wide || following) scene.current?.hold();
     scene.current?.set({ wide: false, tour: null });
     setWide(false);
     setPlaying(false);
-    setTour(null);
+    setFollowing(false);
   }
   function fit() {
-    setTour(null);
+    setFollowing(false);
     setPlaying(false);
     setWide(true);
     scene.current?.home();
@@ -1251,9 +1269,7 @@ function TraceMap({ model, selected, select, onFallback }) {
   useEffect(() => {
     const actions = {
       failed: onFallback,
-      edge: () => {},
       layer: () => {},
-      expand: (id) => latest.current.select(id),
     };
     for (const key of ['tick', 'select', 'manual'])
       actions[key] = (...args) => latest.current[key](...args);
@@ -1271,8 +1287,8 @@ function TraceMap({ model, selected, select, onFallback }) {
     scene.current?.build(model, new Set([model.root]));
   }, [model]);
   useEffect(() => {
-    scene.current?.set({ wide, focus: selected, reduced: reduced.current, tour });
-  }, [selected, wide, tour, model]);
+    scene.current?.set({ wide, focus: selected, reduced: reduced.current, tour: following ? tour : null });
+  }, [selected, wide, following, tour, model]);
   return (
     <>
       <div
@@ -1302,18 +1318,20 @@ function TraceMap({ model, selected, select, onFallback }) {
       {model.links.length > 0 && (
         <div className="map-controls">
           <div className="map-hint">
-            {tour != null ? 'Following a recorded transfer' : 'Select a recipient to follow the money'}
+            {following ? 'Following a recorded transfer' : 'Drag to pan · Select a recipient to inspect'}
           </div>
           <div className="map-dock">
             <button
               className="map-play"
               onClick={() => {
                 if (tour == null || tour === 1) setTour(0);
+                setWide(false);
+                setFollowing(true);
                 setPlaying(!playing);
               }}
             >
               <Icon size={16} name={playing ? 'pause' : 'play'} />
-              {playing ? 'Pause' : tour === 1 ? 'Restart' : 'Fly through'}
+              {playing ? 'Pause' : tour === 1 ? 'Restart' : tour != null ? 'Resume' : 'Fly through'}
             </button>
             <input
               type="range"
@@ -1324,10 +1342,15 @@ function TraceMap({ model, selected, select, onFallback }) {
               style={{ '--played': 100 * (tour || 0) + '%' }}
               onChange={(e) => {
                 setPlaying(false);
+                setWide(false);
+                setFollowing(true);
                 setTour(Number(e.target.value) / 1000);
               }}
             />
-            {tour != null && <Tool icon="close" title="Exit playback" onClick={fit} />}
+            {tour != null && <Tool icon="close" title="Exit playback" onClick={() => {
+              setTour(null);
+              fit();
+            }} />}
           </div>
         </div>
       )}
@@ -1438,16 +1461,28 @@ function TraceWarnings({ items }) {
   );
 }
 
-function TransactionView({ trace, spatial, rpcUrl, onExit, onTrace, onWallet, onMint, onFallback }) {
-  const [searches, setSearches] = useState({});
-  const [selected, select] = useState(null);
-  const [query, setQuery] = useState('');
+function TransactionView({
+  trace, spatial, rpcUrl, onExit, onTrace, onWallet, onMint, onFallback, traceMemory, exitLabel = 'New search',
+}) {
+  const saved = traceMemory?.current;
+  const initial = saved && saved.signature === trace.signature && saved.rpcUrl === rpcUrl ? saved : null;
+  const [searches, setSearches] = useState(initial?.searches ?? {});
+  const [selected, select] = useState(initial?.selected ?? null);
+  const [query, setQuery] = useState(initial?.query ?? '');
   const [names, setNames] = useState({});
   const panel = useRef(null);
   const model = useMemo(() => traceGraph(trace, searches, names), [trace, searches, names]);
   const requested = useRef(new Set());
   const endpoint = useRef(rpcUrl);
   const current = useRef(0);
+  useEffect(() => {
+    if (!traceMemory || endpoint.current !== rpcUrl) return;
+    // Requests owned by this view cannot finish after a receipt jump.
+    const settled = Object.entries(searches).filter(([, result]) => !result.loading);
+    traceMemory.current = {
+      signature: trace.signature, rpcUrl, selected, query, searches: Object.fromEntries(settled),
+    };
+  }, [traceMemory, trace.signature, rpcUrl, selected, searches, query]);
   useEffect(() => {
     if (endpoint.current !== rpcUrl) {
       current.current++;
@@ -1473,15 +1508,21 @@ function TransactionView({ trace, spatial, rpcUrl, onExit, onTrace, onWallet, on
       active = false;
     };
   }, [addresses]);
+  const active = model.nodes.find((n) => n.id === selected && n.role);
+  const previous = active?.possible ? active.parent : null;
   useEffect(() => {
     if (panel.current) panel.current.scrollTop = 0;
     const esc = (e) => {
-      if (e.key === 'Escape') select(null);
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (e.target.closest('input,textarea,select,[contenteditable]')) {
+        if (panel.current?.contains(e.target)) setQuery('');
+        return;
+      }
+      select(previous);
     };
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
-  }, [selected]);
-  const active = model.nodes.find((n) => n.id === selected && n.role);
+  }, [selected, previous]);
   const senders = model.nodes.filter((n) => n.role === 'sender');
   const recipients = model.nodes.filter((n) => n.role === 'recipient');
   const leads = model.nodes.filter((n) => n.possible);
@@ -1593,9 +1634,9 @@ function TransactionView({ trace, spatial, rpcUrl, onExit, onTrace, onWallet, on
         <div className="trace-top">
           <button
             className="trace-back"
-            onClick={() => (active ? select(active.possible ? active.parent : null) : onExit())}
+            onClick={() => (active ? select(previous) : onExit())}
           >
-            ← {active?.possible ? 'Onward leads' : active ? 'All recipients' : 'New search'}
+            ← {active?.possible ? 'Onward leads' : active ? 'All recipients' : exitLabel}
           </button>
           {active ? (
             <Tool title="All recipients" icon="close" onClick={() => select(null)} />

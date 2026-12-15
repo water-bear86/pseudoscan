@@ -17,6 +17,17 @@ const date = (t) => stamp(t).slice(0, 10);
 const endpoint = (t, multiDay) => (multiDay ? date(t).slice(5) + ' ' + clock(t).slice(0, 5) : clock(t));
 const poolName = (dex) => ({ 'pump-fun': 'Pump.fun', pumpswap: 'PumpSwap' })[dex] || dex;
 
+function TransportIcon({ step, reverse, paused }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      <g transform={reverse ? 'translate(20 0) scale(-1 1)' : undefined}>
+        {paused ? <path d="M4 3h4v14H4zm8 0h4v14h-4z" /> : step
+          ? <path d="M3 3v14l10-7zM14 3h2.5v14H14z" /> : <path d="M5 2v16l12-8z" />}
+      </g>
+    </svg>
+  );
+}
+
 function PriceStrip({ frames, index, peak, seek }) {
   const [hover, setHover] = useState(null);
   const last = frames.length - 1;
@@ -142,7 +153,7 @@ function useSharedFunding(mint, view, firstBuys, memory) {
   return { active, toggle, snapshot, progress, error, scan, shown, focused, setSource, report };
 }
 
-function FundingPanel({ funding, panel, onInspect, onSelect, onClose, onWallet, onTrace }) {
+function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace }) {
   const { snapshot, progress, error, scan, focused, report } = funding;
   const { groups, checked, total, limited, missing, failed } = snapshot;
   const direct = groups.filter((g) => !g.service);
@@ -159,7 +170,7 @@ function FundingPanel({ funding, panel, onInspect, onSelect, onClose, onWallet, 
     </button>
   );
   return (
-    <aside className="rp-tape rp-funding" ref={panel} aria-label="Shared funding evidence">
+    <aside className="rp-tape rp-funding" aria-label="Shared funding evidence">
       <div className="rp-tapehead">
         <h2>Shared funders</h2>
         <button aria-label="Close shared funders" onClick={onClose}>✕</button>
@@ -258,19 +269,32 @@ function FundingPanel({ funding, panel, onInspect, onSelect, onClose, onWallet, 
   );
 }
 
-function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades, funding, onToggle, onPanel }) {
+function WalletScene({ view, mint, symbol, selected, onSelect, onMode, funding, onToggle, memory, resetRef, preview, onHover }) {
   const holdings = view.mode === 'holdings';
   const host = useRef(null);
   const scene = useRef(null);
   const select = useRef(onSelect);
   select.current = onSelect;
   const [hover, setHover] = useState(null);
-  const [orbit, setOrbit] = useState(true);
-  const [labels, setLabels] = useState(true);
-  const [spread, setSpread] = useState(0.72);
+  const [orbit, setOrbit] = useState(memory.current.orbit ?? true);
+  const [labels, setLabels] = useState(memory.current.labels ?? true);
+  const [spread, setSpread] = useState(memory.current.spread ?? 0.72);
+  const [hint, setHint] = useState(!memory.current.explored);
+  useEffect(() => {
+    Object.assign(memory.current, { orbit, labels, spread });
+  }, [memory, orbit, labels, spread]);
+  useEffect(() => {
+    if (!hint) return;
+    const timer = setTimeout(() => setHint(false), 6000);
+    return () => clearTimeout(timer);
+  }, [hint, orbit]);
+  useEffect(() => {
+    resetRef.current = () => scene.current?.home();
+    return () => { resetRef.current = null; };
+  }, [resetRef]);
   const [failed, setFailed] = useState(false);
   const [stretch, setStretch] = useState(1);
-  const { shown, active, focused, progress, snapshot } = funding;
+  const { shown, active, focused } = funding;
   const model = useMemo(() => tradeGraph(view, mint, symbol, stretch, shown),
     [view, mint, symbol, stretch, shown]);
   useEffect(() => {
@@ -288,10 +312,17 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades,
     try {
       scene.current = createScene(host.current, {
         select: (id) => select.current(id === model.root ? null : id),
-        hover: (id) => setHover(id),
+        hover: (id) => {
+          setHover(id);
+          onHover(id);
+        },
         failed: () => setFailed(true),
         // Time is controlled by the trade tape. Orbiting never seeks or loads a wallet.
-        tick: idle, layer: idle, manual: idle, expand: idle, edge: idle,
+        tick: idle, layer: idle, edge: idle,
+        manual: () => {
+          memory.current.explored = true;
+          setHint(false);
+        },
       });
     } catch {
       setFailed(true);
@@ -304,11 +335,12 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades,
       scene.current?.destroy();
       scene.current = null;
     };
-  }, [failed, model.root]);
+  }, [failed, model.root, memory, onHover]);
   useEffect(() => {
     scene.current?.build(model, emptyBranches, spread);
   }, [model, spread, failed]);
-  const focus = active && focused ? focused.address : selected;
+  const focus = active && focused ? focused.address
+    : preview && view.nodes.some((n) => n.address === preview) ? preview : selected;
   useEffect(() => {
     scene.current?.set({ orbit, labels, focus });
   }, [orbit, labels, focus, failed]);
@@ -322,30 +354,29 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades,
         className="map-viewport rp-scene"
         role="application"
         tabIndex={0}
-        aria-label="3D trade replay. Drag to move, scroll to zoom. Use plus and minus to zoom or Escape to reset."
+        aria-label={`3D trade replay. Drag to ${orbit ? 'orbit' : 'pan'}, scroll or pinch to zoom. Press plus or minus to zoom or Escape to go back.`}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') scene.current?.home();
-          else if (e.key === '+' || e.key === '=') scene.current?.zoom(1.25);
+          if (e.altKey || e.ctrlKey || e.metaKey) return;
+          if (e.key === '+' || e.key === '=') scene.current?.zoom(1.25);
           else if (e.key === '-') scene.current?.zoom(0.8);
           else return;
           e.preventDefault();
         }}
       />
-      <div className="rp-tools">
+      <div className="rp-tools" data-mode={view.mode}>
         <div className="rp-modes" role="group" aria-label="Replay view">
           <button aria-pressed={holdings} onClick={() => onMode('holdings')}>Holdings</button>
           <button aria-pressed={!holdings} onClick={() => onMode('activity')}>Activity</button>
         </div>
-        {holdings && (
-          <button className="rp-funder-toggle" aria-pressed={active} onClick={onToggle}
-            title="Check which visible holders received SOL from the same sender before buying">
-            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-              <path d="M10 6v4m-6 4v-2q0-2 2-2h8q2 0 2 2v2" />
-              <circle cx="10" cy="4" r="2.5" /><circle cx="4" cy="16" r="2.5" /><circle cx="16" cy="16" r="2.5" />
-            </svg>
-            Shared funders
-          </button>
-        )}
+        <button className="rp-funder-toggle" aria-pressed={active} onClick={onToggle}
+          title="Check which visible holders received SOL from the same sender before buying">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="M10 6v4m-6 4v-2q0-2 2-2h8q2 0 2 2v2" />
+            <circle cx="10" cy="4" r="2.5" /><circle cx="4" cy="16" r="2.5" /><circle cx="16" cy="16" r="2.5" />
+          </svg>
+          Shared funders
+        </button>
+        {!holdings && <span className="rp-window">Last 60 seconds</span>}
       </div>
       {failed ? (
         <div className="rp-fallback" role="status">
@@ -359,8 +390,14 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades,
             <input type="range" aria-label="Trade graph depth" min={0} max={1} step={0.01}
               value={spread} onChange={(e) => setSpread(Number(e.target.value))} />
           </label>
-          <button aria-pressed={orbit} title="Toggle drag between orbit and pan"
-            onClick={() => setOrbit(!orbit)}>{orbit ? 'Orbit' : 'Pan'}</button>
+          <button aria-pressed={orbit} title={orbit ? 'Dragging orbits the graph. Switch to pan' : 'Dragging pans the graph. Switch to orbit'}
+            onClick={() => { setOrbit(!orbit); setHint(true); }}>
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              {orbit ? <><circle cx="10" cy="10" r="2" /><ellipse cx="10" cy="10" rx="9" ry="4" transform="rotate(-35 10 10)" /></>
+                : <path d="M10 2v16M2 10h16M7 5l3-3 3 3M7 15l3 3 3-3M5 7l-3 3 3 3M15 7l3 3-3 3" />}
+            </svg>
+            {orbit ? 'Orbit' : 'Pan'}
+          </button>
           <button aria-pressed={labels} onClick={() => setLabels(!labels)}>Labels</button>
           <button
             className="rp-reset"
@@ -376,21 +413,15 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades,
           </button>
         </div>
       )}
-      {active && (
-        <button className="rp-funding-mobile" onClick={onPanel}>
-          {progress ? (progress.phase === 'receipts' ? 'Receipts ' : 'Wallets ') + progress.checked + '/' + progress.total
-            : funding.error ? 'Scan unavailable' : focused ? short(focused.address) + ' · Receipts'
-              : snapshot.groups.length + ' shared ' + (snapshot.groups.length === 1 ? 'source' : 'sources')}
-          {' ↓'}
-        </button>
+      {!failed && hint && !focus && !node && !active && !!view.count && (
+        <div className="rp-hint" aria-hidden="true" key={String(orbit)}>
+          Drag to {orbit ? 'orbit' : 'pan'} · <span>Scroll to zoom · Click</span><span>Pinch to zoom · Tap</span> to inspect
+        </div>
       )}
       {!failed && !source && node && (
         <div className="rp-tip">
           <code>{short(node.address)}</code>
           <span className={node.side}>{walletMetric(view, node)}</span>
-          {node.address === selected && (
-            <button onClick={onTrades}>Trades ↓</button>
-          )}
         </div>
       )}
       {!failed && !view.count && !selected && (
@@ -402,7 +433,8 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades,
   );
 }
 
-function HolderList({ view, frame, onSelect, grouped }) {
+function HolderList({ view, frame, onSelect, grouped, hovered, preview }) {
+  useEffect(() => () => preview(null), [preview]);
   return (
     <aside className="rp-tape" aria-label="Estimated top holders">
       <div className="rp-tapehead">
@@ -424,6 +456,11 @@ function HolderList({ view, frame, onSelect, grouped }) {
             className="rp-rank rp-holder"
             title={address + ' · ' + tokenAmount.format(amount) + ' tokens'}
             onClick={() => onSelect(address)}
+            onPointerEnter={(event) => { if (event.pointerType === 'mouse') preview(address); }}
+            onPointerLeave={() => preview(null)}
+            onFocus={(event) => { if (event.target.matches(':focus-visible')) preview(address); }}
+            onBlur={() => preview(null)}
+            data-highlight={address === hovered}
             data-current={active}
           >
             <span>{rank}</span>
@@ -438,7 +475,7 @@ function HolderList({ view, frame, onSelect, grouped }) {
   );
 }
 
-function TradeList({ panel, view, rows, selected, onSelect, onTrace, onWallet, frame, seekTime }) {
+function TradeList({ view, rows, selected, onSelect, onTrace, onWallet, frame, seekTime }) {
   const pin = selected && view.nodes.find((n) => n.address === selected);
   const [count, setCount] = useState(50);
   const list = useRef(null);
@@ -447,7 +484,7 @@ function TradeList({ panel, view, rows, selected, onSelect, onTrace, onWallet, f
     setCount(50);
   }, [selected, frame.time]);
   return (
-    <aside ref={panel} className="rp-tape" aria-label="Trade details">
+    <aside className="rp-tape" aria-label="Trade details">
       <div className="rp-tapehead">
         <h2>{selected ? 'Wallet trades' : 'This second'}</h2>
         {selected ? (
@@ -518,7 +555,7 @@ function TradeList({ panel, view, rows, selected, onSelect, onTrace, onWallet, f
     </aside>
   );
 }
-export default function ReplayView({ data, memory, onData, onWallet, onTrace }) {
+export default function ReplayView({ data, memory, onData, onWallet, onTrace, blocked }) {
   const { frames, peak, positions, firstBuys } = useMemo(() => timeline(data.trades), [data]);
   const [mode, setMode] = useState(memory.current.mode || 'holdings');
   const holdings = mode === 'holdings';
@@ -528,12 +565,16 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   const [wallet, setWallet] = useState(memory.current.selected || null);
   const [group, setGroup] = useState(memory.current.group || null);
   const [direction, setDirection] = useState(0);
-  const [speed, setSpeed] = useState(1);
+  const [preview, setPreview] = useState(null);
+  const [hovered, setHovered] = useState(null);
+  const [speed, setSpeed] = useState(memory.current.speed || 1);
+  const [expanded, setExpanded] = useState(memory.current.expanded || false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const request = useRef(null);
-  const tradePanel = useRef(null);
+  const resetRef = useRef(null);
+  const replayRef = useRef(null);
   const members = useMemo(() => groupAt(frames, group), [frames, group]);
   const selected = members && !members.has(wallet) ? null : wallet;
   const prior = useMemo(() => members ? previousBuy(frames, index, members) : -1, [frames, index, members]);
@@ -544,15 +585,15 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
     [holdings, frames, positions, index, members, selected],
   );
   const funding = useSharedFunding(data.mint, view, firstBuys, memory);
-  const fundingPanel = useRef(null);
+  const drawer = useRef(null);
   const walletRows = useMemo(
     () => (selected ? data.trades.filter((t) => t.address === selected).reverse() : null),
     [data, selected],
   );
 
   useEffect(() => {
-    Object.assign(memory.current, { at: time, selected, group, mode });
-  }, [time, selected, group, mode, memory]);
+    Object.assign(memory.current, { at: frame.time, selected, group, mode, speed, expanded });
+  }, [frame.time, selected, group, mode, speed, expanded, memory]);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
     if (!direction) return;
@@ -590,14 +631,17 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   function inspectSource(address) {
     setDirection(0);
     funding.setSource(address);
-    if (address && matchMedia('(max-width:820px)').matches)
-      fundingPanel.current?.scrollIntoView({ block: 'nearest' });
+    if (address && drawer.current?.offsetWidth) setExpanded(true);
   }
   function openHolder(address) {
     if (funding.active) funding.toggle();
     select(address);
   }
   function selectNode(address) {
+    if (!address && expanded && drawer.current?.offsetWidth) {
+      setExpanded(false);
+      return;
+    }
     if (funding.active && (!address || funding.shown.some((source) => source.address === address))) {
       inspectSource(address);
       return;
@@ -607,7 +651,49 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   function isolate(side) {
     select(null);
     setGroup(side ? { side, time: frame.time } : null);
+    setExpanded(false);
   }
+  function changeMode(next) {
+    if (next !== mode) {
+      setExpanded(false);
+      setMode(next);
+    }
+  }
+  function trace(signature) {
+    setDirection(0);
+    onTrace(signature);
+  }
+
+  // Native form controls own their keys. Escape unwinds one visible layer.
+  useEffect(() => {
+    function keys(e) {
+      if (blocked || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing ||
+          e.target.closest('input,textarea,select,[contenteditable],dialog,[role=dialog]')) return;
+      if (e.key === 'Escape') {
+        if (e.repeat) return;
+        if (expanded && drawer.current?.offsetWidth) {
+          setExpanded(false);
+          drawer.current.focus({ preventScroll: true });
+        } else if (funding.active && funding.focused) inspectSource(null);
+        else if (funding.active) toggleFunding();
+        else if (selected) select(null);
+        else if (group) isolate(null);
+        else if (direction) setDirection(0);
+        else resetRef.current?.();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        seek(index + (e.key === 'ArrowLeft' ? -1 : 1));
+      } else if (e.code === 'Space' && !e.target.closest('button,a,summary')) {
+        if (!e.repeat && frames.length > 1) {
+          if (direction) setDirection(0);
+          else play(1);
+        }
+      } else return;
+      e.preventDefault();
+    }
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  });
+
   async function more() {
     setDirection(0);
     setPending(true);
@@ -658,8 +744,16 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
       : group && !members
         ? 'That wallet group is outside the loaded history.'
         : data.warnings.join(' '));
+  const panelName = funding.active ? 'Shared funders' : selected ? 'Wallet trades'
+    : !holdings ? 'This second' : members ? 'Group holdings' : 'Top 100 holders';
+  const { progress, focused, snapshot: evidence } = funding;
+  const detail = funding.active
+    ? progress ? (progress.phase === 'receipts' ? 'Receipts ' : 'Wallets ') + progress.checked + '/' + progress.total
+      : funding.error ? 'Scan unavailable' : focused ? 'Receipts' : evidence.groups.length + (evidence.groups.length === 1 ? ' source' : ' sources')
+    : selected ? short(selected) : holdings ? visible + (visible === 1 ? ' wallet' : ' wallets')
+      : view.trades.length + (view.trades.length === 1 ? ' trade' : ' trades');
   return (
-    <section className="rp" aria-label="Market replay">
+    <section className="rp" aria-label="Market replay" ref={replayRef} tabIndex={-1}>
       <div className="rp-globe">
         <header className="rp-head">
           <div className="rp-title">
@@ -674,7 +768,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
               </span>
             )}
           </div>
-          <div className="rp-metadata">
+          <div className={'rp-metadata' + (data.limited || data.warnings.length ? ' rp-partial' : '')}>
             <span>
               {data.trades.length.toLocaleString('en-US')} {data.trades.length === 1 ? 'swap' : 'swaps'}{' '}
               · {data.limited || data.warnings.length ? 'Partial history' : '30d window'}
@@ -722,11 +816,13 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
           symbol={data.symbol}
           selected={selected}
           onSelect={selectNode}
-          onMode={setMode}
+          onMode={changeMode}
           funding={funding}
           onToggle={toggleFunding}
-          onPanel={() => fundingPanel.current?.scrollIntoView({ block: 'nearest' })}
-          onTrades={() => tradePanel.current?.scrollIntoView({ block: 'nearest' })}
+          memory={memory}
+          resetRef={resetRef}
+          preview={preview}
+          onHover={setHovered}
         />
         <div className="rp-key">
           {funding.active ? (
@@ -740,7 +836,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
             ? 'Top 100 open positions from loaded swaps. Opening balances and transfers are excluded. Bright dots traded this second.'
             : 'Total USD traded in the last 60 seconds. Bright dots traded this second.'}>
             {visible < view.count && (holdings ? 'Top ' : '') + visible + ' of '}
-            {view.count.toLocaleString('en-US')} {view.count === 1 ? 'wallet' : 'wallets'} ·{' '}
+            {view.count.toLocaleString('en-US')}<span className="rp-count-unit"> {view.count === 1 ? 'wallet' : 'wallets'}</span> ·{' '}
             <span className="rp-by">size by </span>{holdings ? 'est. tokens' : '60s volume'}
           </span>
         </div>
@@ -770,60 +866,75 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
           )}
         </div>
       </div>
-      {funding.active ? (
-        <FundingPanel funding={funding} panel={fundingPanel} onInspect={inspectSource}
-          onClose={toggleFunding} onSelect={openHolder} onWallet={onWallet} onTrace={onTrace} />
-      ) : holdings && !selected ? (
-        <HolderList view={view} frame={frame} onSelect={select} grouped={!!members} />
-      ) : (
-        <TradeList
-          panel={tradePanel}
-          view={view}
-          frame={frame}
-          rows={walletRows || view.trades}
-          selected={selected}
-          onSelect={select}
-          onWallet={onWallet}
-          onTrace={onTrace}
-          seekTime={(t) => seek(atTime(frames, t))}
-        />
-      )}
-      <div className="rp-deck">
+      <div className="rp-inspector" data-expanded={expanded}>
+        <button className="rp-drawer" ref={drawer} aria-expanded={expanded} aria-controls="rp-details"
+          onClick={() => { setExpanded(!expanded); setDirection(0); }}>
+          {panelName} <span>{detail}</span>
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M4 13l6-6 6 6" />
+          </svg>
+        </button>
+        <div id="rp-details">
+          {funding.active ? (
+            <FundingPanel funding={funding} onInspect={inspectSource}
+              onClose={toggleFunding} onSelect={openHolder} onWallet={onWallet} onTrace={trace} />
+          ) : holdings && !selected ? (
+            <HolderList view={view} frame={frame} onSelect={select} grouped={!!members}
+              hovered={hovered} preview={setPreview} />
+          ) : (
+            <TradeList
+              view={view}
+              frame={frame}
+              rows={walletRows || view.trades}
+              selected={selected}
+              onSelect={select}
+              onWallet={onWallet}
+              onTrace={trace}
+              seekTime={(t) => seek(atTime(frames, t))}
+            />
+          )}
+        </div>
+      </div>
+      <div className="rp-deck" onFocus={() => setExpanded(false)}>
         <div className="rp-controls">
-          <div className="rp-transport">
+          <div className="rp-transport" role="group" aria-label="Playback"
+            onClick={(event) => {
+              // Return pointer users to the player so space can toggle playback.
+              if (event.detail && event.target.closest('button')) replayRef.current.focus({ preventScroll: true });
+            }}>
             <button
-              title="Previous active second"
+              title="Previous active second (←)" aria-keyshortcuts="ArrowLeft"
               aria-label="Previous active second"
               disabled={!index}
               onClick={() => seek(index - 1)}
             >
-              ‹
+              <TransportIcon step reverse />
             </button>
             <button
               aria-label={direction === -1 ? 'Pause rewind' : 'Rewind'}
-              title="Rewind"
+              title={direction === -1 ? 'Pause rewind' : 'Play backwards'}
               className={direction === -1 ? 'rp-on' : ''}
               disabled={!last}
               onClick={() => play(-1)}
             >
-              {direction === -1 ? 'Ⅱ' : '◀'}
+              <TransportIcon reverse paused={direction === -1} />
             </button>
             <button
               aria-label={direction === 1 ? 'Pause' : 'Play'}
-              title="Play"
-              className="rp-play"
+              title={direction === 1 ? 'Pause (Space)' : 'Play forwards (Space)'} aria-keyshortcuts="Space"
+              className={direction === -1 ? '' : 'rp-play'}
               disabled={!last}
               onClick={() => play(1)}
             >
-              {direction === 1 ? 'Ⅱ' : '▶'}
+              <TransportIcon paused={direction === 1} />
             </button>
             <button
-              title="Next active second"
+              title="Next active second (→)" aria-keyshortcuts="ArrowRight"
               aria-label="Next active second"
               disabled={index === last}
               onClick={() => seek(index + 1)}
             >
-              ›
+              <TransportIcon step />
             </button>
             <select
               aria-label="Playback speed"
@@ -840,7 +951,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
           <time>
             {date(frame.time)} <b>{clock(frame.time)}</b> UTC
           </time>
-          <button className="rp-peak" onClick={() => seek(peak)}>
+          <button className="rp-peak" title="Jump to the highest volume second" onClick={() => seek(peak)}>
             Peak volume
           </button>
         </div>
@@ -865,8 +976,9 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
               </a>
             ))}
           </span>
+          <span className="rp-keys"><kbd>Space</kbd> Play / pause <kbd>←</kbd><kbd>→</kbd> Step</span>
           <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
-            Data by Coingecko API
+            Data by CoinGecko API
           </a>
         </div>
       </div>

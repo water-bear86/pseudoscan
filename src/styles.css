@@ -1152,6 +1152,10 @@ body {
 .ps-search input {flex:1;width:100%;height:31px;color:#e5f2fc}
 .ps-search input::placeholder {color:#899aaf}
 .ps-search>input {border-left:1px solid var(--line);padding-left:9px}
+.ps-search:has(>input) input {padding-inline:7px; border-radius:5px;}
+.ps-search:has(>input) input:focus {
+  background:#122b35; box-shadow:inset 0 -2px var(--mint); color:#edfffc;
+}
 .ps-search select {font-size:14px;max-width:90px}
 .ps-search:focus-within {border-color:#569c9f}
 .psuedo .ps-scan {
@@ -1159,7 +1163,7 @@ body {
   padding:0 18px;
 }
 .ps-scan:hover {filter:brightness(1.1)}
-.psuedo .error-banner{font-size:12px}
+.psuedo .error-banner{font-size:14px;overflow-wrap:anywhere}
 @media(min-width:560px){
   .psuedo .topbar {grid-template-columns:auto 1fr auto}
   .psuedo .topbar-right {grid-area:1 / 3}
@@ -1178,7 +1182,8 @@ body {
   .psuedo .brand-sub {display:none}
   .psuedo .brand {gap:6px}
   .psuedo .ps-mark {width:28px}
-  .ps-tabs {position:absolute;bottom:-46px;left:10px; background:var(--sky);border-radius:8px; z-index:5}
+  .ps-tabs {position:absolute;bottom:-46px;inset-inline:10px; background:var(--sky);border-radius:8px; z-index:5}
+  .psuedo:not(.landing) .ps-tabs button {flex:1;height:40px}
   .ps-search input {font-size:16px}
   .ps-search label svg{display:none}
   .ps-search .ps-scan{padding:0 10px}
@@ -1327,7 +1332,7 @@ body {
   .psuedo .ps-switch button{padding:0 6px}
 }
 @media(max-width:559px){
-  .psuedo .error-banner {padding-top:50px}
+  .psuedo .topbar + :is(.error-banner,.breadcrumbs,.path-banner) {padding-top:52px}
   .ps-search input::placeholder{font-size:14px}
   .ps-tabs button{padding-inline:10px}
 }
@@ -1419,10 +1424,9 @@ body {
   }
   .landing .ps-search .ps-scan {padding-inline:10px;font-size:16px}
   .landing .ps-search .ps-scan::after {display:none}
-  .landing .ps-search:has(select){display:grid;grid-template-columns:minmax(0,1fr) auto;}
-  .landing .ps-search:has(select) label,.landing .ps-search>input{grid-column:1/-1;border:none;border-bottom:1px solid #284051}
-  .landing .ps-search select {max-width:none;height:38px;font-size:14px}
-  .landing .ps-search:has(select) .ps-scan {width:112px}
+  .landing .ps-search:has(>input) {display:grid;grid-template-columns:minmax(0,1fr);}
+  .landing .ps-search:has(>input) label {grid-column:1/-1;padding:0;border-bottom:1px solid #284051}
+  .landing .ps-search>input {border:none}
   .landing .ps-tabs button{padding-inline:clamp(5px,2.1vw,9px);font-size:clamp(14px,4vw,16px)}
   .landing .topbar-right{gap:12px}
   .landing .ps-solana {font-size:14px}
@@ -1462,17 +1466,26 @@ body {
   height: auto;
 }
 
-.replay-loading {
-  display:flex; align-items:center; gap:12px; font-size:15px; color:#c1d3e1;
-  position:absolute; top:100%; left:50%; transform:translateX(-50%); white-space:nowrap;
-  padding:9px 14px; background:#09151f; border-radius:0 0 10px 10px; z-index:4;
+.search-loading {
+  display:flex; align-items:center; justify-content:center; gap:8px;
+  position:absolute; top:100%; width:100%; min-height:42px;
+  font-size:15px; color:#c1d3e1;
 }
-.replay-loading button {background:none; color:var(--mint); padding:2px; border:0}
-.landing .replay-loading {background:none}
+.search-pending {z-index:11; font:17px var(--ui); background:#050c15a8;}
+.psuedo :is(.search-loading,.search-pending) button {
+  background:none; color:var(--mint); min-height:40px; padding:0 8px; border:0;
+}
+.psuedo :is(.search-loading,.search-pending) button:hover {text-decoration:underline}
+@media(prefers-reduced-motion:reduce) {
+  .psuedo .spinner {animation:none}
+}
 @media(max-width:480px) {
   .psuedo .ps-tabs {gap:0}
   .psuedo .ps-tabs button {padding-inline:clamp(3px,1.45vw,7px); font-size:clamp(12px,3.6vw,15px)}
-  .psuedo .replay-loading {font-size:13px}
+  .psuedo .search-loading {font-size:13px}
+}
+@media(max-height:480px){
+  .landing .search-loading {position:static}
 }
 @media(min-width:560px) and (max-width:730px) {
   .psuedo:not(.landing) .ps-tabs button {padding-inline:5px; font-size:12px}

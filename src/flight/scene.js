@@ -241,6 +241,71 @@ function disposeGroup(group) {
   group.clear();
 }
 
+// A pointer sequence is either a tap or camera navigation. Once a second
+// finger joins, lifting it can resume the drag, never select a wallet.
+export function graphPointers({ state, hit, hovered, manual, select, pan, orbit, zoom }) {
+  const contacts = new Map();
+  let pinch = 0;
+  const span = () => {
+    const [a, b] = contacts.values();
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  function navigate() {
+    if (state.dragging) return;
+    manual();
+    hovered(null);
+    state.dragging = true;
+  }
+  function down(e) {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    contacts.set(e.pointerId, {
+      x: e.clientX, y: e.clientY,
+      origin: hit(e)?.id,
+      tap: e.button === 0 && !e.ctrlKey,
+      orbit: e.shiftKey || e.button === 2 ? !state.orbit : state.orbit,
+      threshold: e.pointerType === 'touch' ? 9 : 5,
+    });
+    if (contacts.size > 1) {
+      navigate();
+      pinch = span();
+    }
+  }
+  function move(e) {
+    const contact = contacts.get(e.pointerId);
+    if (!contact) {
+      if (!contacts.size && e.pointerType !== 'touch') hovered(hit(e)?.id);
+      return;
+    }
+    const dx = e.clientX - contact.x, dy = e.clientY - contact.y;
+    if (!state.dragging && Math.hypot(dx, dy) < contact.threshold) return;
+    navigate();
+    contact.x = e.clientX;
+    contact.y = e.clientY;
+    if (contacts.size > 1) {
+      const distance = span();
+      if (distance && pinch) zoom(distance / pinch);
+      pinch = distance;
+    } else if (contact.orbit) orbit(dx, dy);
+    else pan(dx, dy);
+  }
+  function release(e) {
+    const contact = contacts.get(e.pointerId);
+    if (!contact) return; // Pointer capture normally ends just after pointerup.
+    contacts.delete(e.pointerId);
+    if (e.type !== 'pointerup' || e.pointerType !== 'mouse') hovered(null);
+    if (contacts.size) {
+      if (contacts.size > 1) pinch = span();
+      return;
+    }
+    const tap = !state.dragging && contact.tap && e.type === 'pointerup' &&
+      Math.hypot(e.clientX - contact.x, e.clientY - contact.y) < contact.threshold;
+    state.dragging = false;
+    if (tap && contact.origin === hit(e)?.id) select(contact.origin ?? null);
+  }
+  return { pointerdown: down, pointermove: move, pointerup: release,
+    pointercancel: release, lostpointercapture: release };
+}
+
 export function createScene(el, handlers) {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('webgl2', {
@@ -976,59 +1041,10 @@ export function createScene(el, handlers) {
     renderer.render(scene, camera);
   }
 
-  let drag = null,
-    pinch = 0;
-  const fingers = new Map();
-  const span = () => {
-    const [a, b] = fingers.values();
-    return Math.hypot(a.x - b.x, a.y - b.y);
-  };
-  const down = (e) => {
-    canvas.setPointerCapture(e.pointerId);
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (fingers.size > 1) {
-      pinch = span();
-      drag = null;
-      return;
-    }
-    drag = {
-      origin: hit(e)?.id,
-      x: e.clientX,
-      y: e.clientY,
-      startX: e.clientX,
-      startY: e.clientY,
-      orbit: state.orbit || e.shiftKey || e.button === 2,
-    };
-  };
-  const move = (e) => {
-    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (fingers.size > 1) {
-      if (!state.dragging) {
-        handlers.manual();
-        state.dragging = true;
-      }
-      const d = span();
-      if (d && pinch) rig.zoomBy(d / pinch);
-      pinch = d;
-      return;
-    }
-    if (!drag) {
-      hovered(hit(e)?.id);
-      return;
-    }
-    const dx = e.clientX - drag.x,
-      dy = e.clientY - drag.y;
-    if (!drag.active && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 5) return;
-    if (!drag.active) {
-      handlers.manual();
-      drag.active = true;
-      hovered(null);
-    }
-    drag.x = e.clientX;
-    drag.y = e.clientY;
-    if (drag.orbit) rig.orbit(dx, dy);
-    else {
-      state.dragging = true;
+  const pointers = graphPointers({
+    state, hit, hovered, manual: handlers.manual, select: handlers.select,
+    orbit: rig.orbit, zoom: rig.zoomBy,
+    pan(dx, dy) {
       const factor =
         (2 *
           Math.tan((camera.fov * Math.PI) / 360) *
@@ -1040,23 +1056,8 @@ export function createScene(el, handlers) {
         max * STEP + 40,
       );
       state.elevation = clamp(state.elevation + dy * factor, -135, 135);
-    }
-  };
-  const release = (e) => {
-    fingers.delete(e.pointerId);
-    const done = drag;
-    drag = null;
-    state.dragging = false;
-    if (!done || e.type === 'pointercancel') return;
-    if (!done.active) handlers.select(hit(e)?.id || null);
-    else if (!done.orbit) {
-      const dx = e.clientX - done.startX;
-      if (Math.abs(dx) > 45 && done.origin) handlers.expand(done.origin);
-      else if (Math.abs(dx) > 45 && state.pan * (dx > 0 ? -1 : 1) >= (dx > 0 ? -min : max) * STEP - 12)
-        handlers.edge(dx > 0 ? -1 : 1);
-    }
-    if (e.pointerType !== 'mouse') hovered(null);
-  };
+    },
+  });
   const wheel = (e) => {
     e.preventDefault();
     handlers.manual();
@@ -1065,10 +1066,7 @@ export function createScene(el, handlers) {
     else rig.zoomBy(Math.exp(-e.deltaY * 0.0013));
   };
   const events = {
-    pointerdown: down,
-    pointermove: move,
-    pointerup: release,
-    pointercancel: release,
+    ...pointers,
     pointerleave: () => hovered(null),
     wheel,
     contextmenu: (e) => e.preventDefault(),

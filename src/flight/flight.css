@@ -220,6 +220,11 @@
   text-shadow: 0 1px 5px #040b18;
   margin-bottom: 13px;
 }
+.map-touch-hint { display: none; }
+@media (pointer: coarse) {
+  .map-touch-hint { display: inline; }
+  .map-mouse-hint { display: none; }
+}
 .map-dock {
   gap: 11px;
   padding: 8px;
@@ -356,7 +361,25 @@
   .map-tools {
     flex-direction: column;
     top: 10px;
-    gap: 0;
+  }
+  .map-tools button,
+  .map-pop button[title],
+  .map-dock button[title],
+  .map-dock .map-speed {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+  }
+  .map-pop .map-expand,
+  .map-list button,
+  .map-dock input {
+    min-height: 40px;
+  }
+  .map-side {
+    gap: 4px;
+  }
+  .map-side button + button {
+    min-height: 32px;
   }
   .map-tools button:nth-child(2) {
     margin-right: 0;
@@ -375,7 +398,7 @@
   }
   .map-pop {
     top: auto;
-    bottom: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
     left: 16px;
     width: auto;
     max-height: 48%;
@@ -392,13 +415,6 @@
   }
 }
 @media (max-width: 559px) {
-  .landing .ps-search:has(> input) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .landing .ps-search:has(> input) label {
-    border-bottom: 1px solid #284051;
-  }
   .map-id {
     top: 65px;
   }
@@ -455,11 +471,19 @@
 .map-hint {
   color: #b8c8d8;
 }
-@media (max-width: 559px) {
-  .map-tools button {
-    width: 39px;
-    height: 40px;
+/* On shorter phones the vertical camera rail would cover Outflow. */
+@media (max-width: 760px) and (max-height: 830px) {
+  .space-map > .map-tools {
+    flex-direction: row;
+    width: max-content;
+    top: auto;
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 96px);
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
   }
+}
+@media (max-width: 559px) {
   .map-id .map-root {
     font-size: 19px;
   }
@@ -648,10 +672,6 @@
   }
   .map-tag.named.home {
     font-size: 15px;
-  }
-  .map-tools button {
-    width: 34px;
-    height: 35px;
   }
 }
 
@@ -1070,6 +1090,7 @@
   z-index: 1;
   padding: 0 22px;
   min-height: 54px;
+  gap: 8px;
 }
 .trace-panel .trace-back {
   height: 38px;
@@ -1082,6 +1103,7 @@
 }
 .trace-top span {
   font: 14px var(--mono);
+  text-align: right;
 }
 .trace-body {
   padding: 22px;
@@ -1268,7 +1290,6 @@
 @media (max-width: 950px) {
   .trace-screen .map-tools {
     flex-direction: column;
-    gap: 0;
     padding: 4px;
   }
   .trace-screen .map-tools button:nth-child(2) {
@@ -1285,9 +1306,11 @@
     border-left: 0;
   }
   .trace-top {
-    min-height: 40px;
+    min-height: 44px;
     padding: 0 16px;
   }
+  .trace-panel .trace-back,
+  .trace-top button[title] { min-height: 42px; min-width: 42px; }
   .trace-body {
     padding: 15px 17px 24px;
   }
@@ -1321,8 +1344,8 @@
     right: 9px;
   }
   .trace-visual .map-tools button {
-    width: 29px;
-    height: 30px;
+    width: 40px;
+    height: 40px;
   }
   .trace-visual .map-controls {
     width: calc(100% - 30px);
@@ -1336,7 +1359,7 @@
   }
   .trace-visual .map-dock .map-play {
     min-width: 110px;
-    height: 30px;
+    height: 40px;
   }
   .trace-flat {
     inset: 75px 6px 6px;
