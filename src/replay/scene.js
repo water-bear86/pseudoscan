@@ -1,57 +1,80 @@
 import { identity } from '../flight/labels.js';
 import { fmtUsd } from '../util.js';
 
-// The same wallet retains its depth and lane while volume and rank change.
-// A change in its most recent side moves it to the opposite arm.
-function position(address, buy, stretch) {
+const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 });
+export const tokens = (amount) =>
+  amount > 0 && amount < 0.001 ? amount.toExponential(2) : compact.format(amount);
+
+export function positionLabel(node) {
+  if (!node.rank) return node.side ? 'No open position' : 'No swaps yet';
+  return '#' + node.rank + ' · ' + tokens(node.amount) + ' tokens';
+}
+
+// Address alone assigns the arm and depth. A swap changes size and colour,
+// never the coordinates, even after leaving and re-entering the top 100.
+function position(address, stretch) {
   let seed = 2166136261;
   for (const ch of address) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
   const random = () => {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
-  const sign = buy ? -1 : 1;
+  const sign = random() < 0.5 ? -1 : 1;
   const radius = 0.25 + 0.75 * Math.sqrt(random());
   const angle = random() * Math.PI * 2;
-  const length = 65 + random() * 125;
+  const length = 62 + random() * 126;
   return [
     sign * length * stretch,
-    Math.sin(angle) * radius * 118 + sign * Math.sin(length / 35) * 13,
+    Math.sin(angle) * radius * 134 + sign * Math.sin(length / 35) * 13,
     Math.cos(angle) * radius * 105,
   ];
 }
 
-// Use Flight's graph model with a synthetic market hub, never a made-up
-// on-chain account. Edges show the direction of the token leg of a swap.
+// The synthetic market hub is not an account. Only swaps animate a token leg.
 export function tradeGraph(view, mint, symbol, stretch = 1) {
   const root = 'market:' + mint;
+  const holdings = view.mode === 'holdings';
   const nodes = [{
     id: root, address: mint, name: symbol, kind: 'wallet', layer: 0,
     degree: view.nodes.length, tradeCurrent: true,
   }];
   const links = [];
   const density = Math.min(1, Math.sqrt(90 / Math.max(view.nodes.length, 1)));
-  for (const { address, usd, active, side } of view.nodes) {
+  for (const node of view.nodes) {
+    const { address, usd, amount, active, side, rank } = node;
     const buy = side === 'buy';
     const dir = buy ? 'in' : 'out';
-    const tokenSide = buy ? [root, address] : [address, root];
+    const point = position(address, stretch);
+    const idlePin = holdings ? !rank : !side;
+    // A running peak keeps scale stable when the largest wallet sells.
+    const size = holdings
+      ? 22 + 65 * Math.cbrt(amount / (view.maxPosition || 1))
+      : (23 + 11 * Math.min(5, Math.log10(1 + usd))) * density;
     nodes.push({
       id: address,
       ...identity(address),
       kind: 'wallet',
-      side: dir,
-      layer: buy ? -1 : 1,
+      side: idlePin ? 'link' : dir,
+      layer: Math.sign(point[0]),
       parent: root,
-      degree: 1,
-      tradeCurrent: active,
-      tradePosition: position(address, buy, stretch),
-      tradeSize: (23 + 11 * Math.min(5, Math.log10(1 + usd))) * density,
-      tradeColor: active ? (buy ? '#59ffda' : '#ffb567') : (buy ? '#248276' : '#aa6840'),
-      metricLabel: (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' / 60s',
+      degree: idlePin ? 0 : 1,
+      tradeRank: rank,
+      tradeCurrent: active || (holdings && rank > 0 && rank <= 8),
+      tradePosition: point,
+      tradeSize: idlePin ? 20 : size,
+      tradeColor: idlePin ? '#a5b4c4' : active ? (buy ? '#59ffda' : '#ffb567') : (buy ? '#2baf99' : '#c17e48'),
+      metricLabel: holdings ? positionLabel(node) : idlePin ? 'No swaps in 60s'
+        : (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' / 60s',
     });
-    links.push({ source: tokenSide[0], target: tokenSide[1], dir });
+    if (!idlePin) {
+      links.push({
+        source: buy ? root : address,
+        target: buy ? address : root,
+        dir,
+        passive: holdings && !active,
+      });
+    }
   }
-  // A single-point path prevents the flythrough engine from picking a trade
-  // on each arm and implying a route from one trader to another.
+  // Never imply a route from one trader to another.
   return { root, nodes, links, path: [root], events: [], tradeReplay: true };
 }

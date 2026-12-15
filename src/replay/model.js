@@ -16,7 +16,51 @@ export function timeline(trades) {
     else frame.sells++;
     if (frame.usd > frames[peak].usd) peak = frames.length - 1;
   }
-  return { frames, peak };
+  return { frames, peak, positions: indexPositions(frames) };
+}
+
+// Accumulate the decimal amounts supplied by the API in integer units. This
+// keeps 0.1 + 0.2 - 0.3 at zero without discarding legitimate tiny holdings.
+function applySwap(wallet, amount, side) {
+  const [mantissa, exponent] = amount.toExponential().split('e');
+  const digits = mantissa.replace('.', '');
+  const decimals = digits.length - 1 - Number(exponent);
+  if (decimals > wallet.decimals) {
+    wallet.units *= 10n ** BigInt(decimals - wallet.decimals);
+    wallet.decimals = decimals;
+  }
+  const units = BigInt(digits) * 10n ** BigInt(wallet.decimals - decimals);
+  wallet.units += side === 'buy' ? units : -units;
+  wallet.side = side;
+}
+
+function indexPositions(frames) {
+  const wallets = new Map();
+  const positions = new Map();
+  let maxPosition = 0;
+  frames.forEach((frame, index) => {
+    const changed = new Set();
+    for (const { address, amount = 0, side } of frame.trades) {
+      let wallet = wallets.get(address);
+      if (!wallet) {
+        wallet = { address, units: 0n, decimals: 0, history: [] };
+        wallets.set(address, wallet);
+        positions.set(address, wallet.history);
+      }
+      applySwap(wallet, amount, side);
+      changed.add(wallet);
+    }
+    // Intrasecond ordering across pools is unknown. Net first, then discard
+    // uncovered sales so they cannot consume a later purchase.
+    for (const wallet of changed) {
+      if (wallet.units < 0n) wallet.units = 0n;
+      const amount = Number(`${wallet.units}e-${wallet.decimals}`);
+      wallet.history.push({ index, address: wallet.address, amount, side: wallet.side });
+      maxPosition = Math.max(maxPosition, amount);
+    }
+    frame.maxPosition = maxPosition;
+  });
+  return positions;
 }
 
 export function atTime(frames, time, fallback = 0) {
@@ -31,12 +75,18 @@ export function groupAt(frames, group) {
   return new Set(origin.trades.filter((t) => t.side === group.side).map((t) => t.address));
 }
 
+function frameTrades(frame, group) {
+  return frame.trades
+    .filter((t) => !group || group.has(t.address))
+    .sort((a, b) => b.usd - a.usd);
+}
+
 export function snapshot(frames, index, group, selected) {
   const frame = frames[index];
   const byAddress = new Map();
   let start = index;
   while (start > 0 && frames[start - 1].time > frame.time - 60) start--;
-  // The last swap determines the arm. Size measures turnover, not ownership.
+  // Colour follows the last swap. Size measures turnover.
   for (let i = start; i <= index; i++) {
     for (const { address, side, usd } of frames[i].trades) {
       if (group && !group.has(address)) continue;
@@ -49,11 +99,58 @@ export function snapshot(frames, index, group, selected) {
       Number(b.address === selected) - Number(a.address === selected) ||
       Number(b.active) - Number(a.active) ||
       b.usd - a.usd,
-  );
-  const trades = frame.trades
-    .filter((t) => !group || group.has(t.address))
-    .sort((a, b) => b.usd - a.usd);
-  return { nodes: nodes.slice(0, 600), count: nodes.length, trades };
+  ).slice(0, 600);
+  if (selected && (!group || group.has(selected)) && !byAddress.has(selected)) {
+    nodes.push({ address: selected, usd: 0, side: null, active: false, pinned: true });
+  }
+  return { nodes, count: byAddress.size, trades: frameTrades(frame, group) };
+}
+
+function positionAt(history, index) {
+  if (!history || history[0].index > index) return null;
+  let low = 0, high = history.length;
+  while (low + 1 < high) {
+    const mid = (low + high) >>> 1;
+    if (history[mid].index <= index) low = mid;
+    else high = mid;
+  }
+  return history[low];
+}
+
+const outranks = (a, b) => a.amount > b.amount || (a.amount === b.amount && a.address < b.address);
+const HOLDINGS_LIMIT = 100;
+
+export function holdingsSnapshot(frames, positions, index, group, selected) {
+  const frame = frames[index];
+  const pin = selected && (!group || group.has(selected))
+    ? positionAt(positions.get(selected), index) || { address: selected, amount: 0, side: null }
+    : null;
+  let pinRank = pin?.amount ? 1 : null;
+  let count = 0;
+  const top = [];
+  for (const address of group || positions.keys()) {
+    const current = positionAt(positions.get(address), index);
+    if (!current?.amount) continue;
+    count++;
+    if (pinRank && outranks(current, pin)) pinRank++;
+    // Keep only the leaders in order, even when thousands of wallets hold.
+    if (top.length === HOLDINGS_LIMIT && !outranks(current, top.at(-1))) continue;
+    let low = 0, high = top.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (outranks(current, top[mid])) high = mid;
+      else low = mid + 1;
+    }
+    top.splice(low, 0, current);
+    if (top.length > HOLDINGS_LIMIT) top.pop();
+  }
+  const node = ({ address, amount, side, index: last }, rank) =>
+    ({ address, amount, rank, side, active: last === index });
+  const nodes = top.map((position, i) => node(position, i + 1));
+  if (pin && (pinRank === null || pinRank > HOLDINGS_LIMIT)) {
+    nodes.push({ ...node(pin, pinRank), pinned: true });
+  }
+  return { mode: 'holdings', nodes, count, maxPosition: frame.maxPosition, trades: frameTrades(frame, group) };
 }
 
 export function previousBuy(frames, index, group) {

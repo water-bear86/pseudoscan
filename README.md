@@ -16,9 +16,11 @@ Data by [Coingecko API](https://www.coingecko.com/en/api).
 
 ![PSEUDO token investigation with launch evidence and holder concentration](docs/investigation.png)
 
-In [Replay](https://pseudoscan.xyz/?replay=GkyPYa7NnCFbduLknCfBfP7p8564X1VZhwZYJ6CZpump), scrub through active seconds, isolate the buyers or sellers and select a wallet. Node size follows its trailing 60 seconds of USD volume. Colour shows its most recent side. Trace a swap from the trade list or open the wallet to investigate its transfers.
+In [Replay](https://pseudoscan.xyz/?replay=GkyPYa7NnCFbduLknCfBfP7p8564X1VZhwZYJ6CZpump), **Holdings** shows up to 100 wallets with the largest estimated open positions at the selected second. Dots grow with token amounts. Select a wallet to pin it, then scrub or switch to **Activity** to size dots by USD traded in the last 60 seconds. Wallets stay in place. Colour shows the latest buy or sell, and bright dots mark trades this second. Isolate a group to rank only its members. Open a wallet or trace a swap from its trade list.
 
-![PSEUDO 3D Replay showing wallet activity, the timeline and swap details](docs/replay.png)
+Replay estimates positions from the loaded pools. Every wallet starts at zero. Each second adds purchases and subtracts sales, with a floor of zero. Opening balances, transfers and missing swaps can change the actual rankings. Loading earlier trades can revise the estimates. **Copy link** shares the second, view, group and selected wallet within the available history.
+
+![PSEUDO 3D Replay in Activity view showing the timeline and swap details](docs/replay.png)
 
 ## Run locally
 

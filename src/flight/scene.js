@@ -368,8 +368,9 @@ export function createScene(el, handlers) {
     const root = places.get(model.root);
     const previousMin = min,
       previousMax = max;
-    min = 0;
-    max = 0;
+    // Replay keeps both arms pannable even when a filter empties one side.
+    min = model.tradeReplay ? -1 : 0;
+    max = model.tradeReplay ? 1 : 0;
     parents = new Map(model.nodes.map((n) => [n.id, n.parent]));
     const oldIds = new Set(points.map((n) => n.id));
     // Limit additive overexposure locally. A large distribution on one
@@ -421,9 +422,9 @@ export function createScene(el, handlers) {
         ? 0.94 * light
         : routeEdge
           ? 0.85
-          : (0.32 + Math.min(0.38, 0.065 * (edge.count || 0))) * light;
+          : (edge.passive ? 0.10 : 0.32 + Math.min(0.38, 0.065 * (edge.count || 0))) * light;
       const animated =
-        !possible &&
+        !edge.passive && !possible &&
         (tracing || edge.dir !== 'link') &&
         (i % Math.max(stride, Math.ceil(0.45 / light)) === 0 || routeEdge);
       drawSegments(curve, possible, quality, (start, end) => add(start, end, tint, weight, routeEdge));
@@ -768,13 +769,18 @@ export function createScene(el, handlers) {
             ? [below, right, above, left]
             : [right, left, below, above]
           : [below, above];
+      const ranked = n.tradeRank != null && !active;
+      if (ranked) {
+        // Prefer the outer edge of the cluster when a label would cover a dot.
+        options.push(n.x < width / 2 ? left : right);
+      }
       // Let adjacent developer labels stack when the phone overview is tight.
       if (compact && badge && n.creator && !n.home)
         options.push([n.x, below[1] + h + 18], [n.x, above[1] - h - 18]);
       const allowed = ([x, y]) =>
         x > w / 2 + 5 &&
         x < width - w / 2 - 5 &&
-        y > h / 2 + 12 &&
+        y > h / 2 + (builtModel.tradeReplay ? 46 : 12) &&
         y < height - h / 2 - (builtModel.tradeReplay ? 12 : 86) &&
         (builtModel.tradeReplay || (
         !(x < 285 && y < (compact ? 224 : 210)) &&
@@ -784,8 +790,12 @@ export function createScene(el, handlers) {
           Math.abs(y - height * (width < 560 ? 0.56 : 0.5)) < 64 + h / 2
         ))) &&
         !overlap(x, y, w, h);
+      const clearOfDots = ([x, y]) =>
+        !points.some((p) => p !== n && p.visible &&
+          Math.abs(p.x - x) < w / 2 + 4 && Math.abs(p.y - y) < h / 2 + 4);
       const coord =
-        options.find(allowed) ||
+        (ranked && options.find((point) => allowed(point) && clearOfDots(point))) ||
+        ((!ranked || n.tradeRank <= (compact ? 1 : 3)) && options.find(allowed)) ||
         (active ? [clamp(n.x, w / 2 + 5, width - w / 2 - 5), clamp(below[1], 20, height - 40)] : null);
       if (!coord) continue;
       const [x, y] = coord;

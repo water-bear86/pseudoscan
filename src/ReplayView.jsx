@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getReplay } from './api.js';
 import { short } from './util.js';
-import { atTime, groupAt, previousBuy, snapshot, timeline } from './replay/model.js';
+import { atTime, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline } from './replay/model.js';
 import { createScene } from './flight/scene.js';
-import { tradeGraph } from './replay/scene.js';
+import { positionLabel, tokens, tradeGraph } from './replay/scene.js';
 import './flight/flight.css';
 import './replay/replay.css';
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const tokenAmount = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 12 });
 const dollars = (n) => (n > 0 && n < 0.01 ? '<$0.01' : usd.format(n));
 const price = (n) => '$' + n.toLocaleString('en-US', { maximumSignificantDigits: 5 });
 const stamp = (t) => new Date(t * 1000).toISOString();
@@ -87,7 +88,13 @@ function PriceStrip({ frames, index, peak, seek }) {
 const emptyBranches = new Set();
 const idle = () => {};
 
-function WalletScene({ view, mint, symbol, selected, onSelect }) {
+function walletMetric(view, node) {
+  if (view.mode === 'holdings') return positionLabel(node);
+  return node.side ? 'Last ' + node.side + ' · ' + dollars(node.usd) + ' in 60s' : 'No swaps in 60s';
+}
+
+function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades }) {
+  const holdings = view.mode === 'holdings';
   const host = useRef(null);
   const scene = useRef(null);
   const select = useRef(onSelect);
@@ -155,6 +162,10 @@ function WalletScene({ view, mint, symbol, selected, onSelect }) {
           e.preventDefault();
         }}
       />
+      <div className="rp-modes" role="group" aria-label="Replay view">
+        <button aria-pressed={holdings} onClick={() => onMode('holdings')}>Holdings</button>
+        <button aria-pressed={!holdings} onClick={() => onMode('activity')}>Activity</button>
+      </div>
       {failed ? (
         <div className="rp-fallback" role="status">
           <span>3D requires WebGL 2. The timeline and trade list are still available.</span>
@@ -162,7 +173,7 @@ function WalletScene({ view, mint, symbol, selected, onSelect }) {
         </div>
       ) : (
         <div className="rp-camera">
-          <label title="Spread the two trading arms in depth">
+          <label title="Adjust the depth of the wallet graph">
             Depth
             <input type="range" aria-label="Trade graph depth" min={0} max={1} step={0.01}
               value={spread} onChange={(e) => setSpread(Number(e.target.value))} />
@@ -187,27 +198,67 @@ function WalletScene({ view, mint, symbol, selected, onSelect }) {
       {!failed && node && (
         <div className="rp-tip">
           <code>{short(node.address)}</code>
-          <span className={node.side}>Last {node.side} · {dollars(node.usd)} in 60s</span>
+          <span className={node.side}>{walletMetric(view, node)}</span>
+          {node.address === selected && (
+            <button onClick={onTrades}>Trades ↓</button>
+          )}
         </div>
       )}
-      {!failed && !view.count && <p className="rp-empty">No trades from this group in the last 60 seconds.</p>}
+      {!failed && !view.count && !selected && (
+        <p className="rp-empty">
+          {holdings ? 'No open positions from loaded swaps at this second.' : 'No group trades in the last 60 seconds.'}
+        </p>
+      )}
     </div>
   );
 }
 
-function TradeList({ rows, selected, onSelect, onTrace, onWallet, frame, seekTime }) {
+function HolderList({ view, frame, onSelect, grouped }) {
+  return (
+    <aside className="rp-tape" aria-label="Estimated top holders">
+      <div className="rp-tapehead">
+        <h2>{grouped ? 'Group holdings' : 'Top 100 holders'}</h2>
+        <time>{clock(frame.time)} UTC</time>
+      </div>
+      <p className="rp-estimate">
+        Estimated from loaded swaps only. Excludes opening balances and transfers.
+      </p>
+      <div className="rp-cols rp-rank">
+        <span>#</span>
+        <span>Wallet</span>
+        <span>Est. tokens</span>
+      </div>
+      <div className="rp-rows">
+        {view.nodes.map(({ address, side, rank, amount, active }) => (
+          <button
+            key={address}
+            className="rp-rank rp-holder"
+            title={address + ' · ' + tokenAmount.format(amount) + ' tokens'}
+            onClick={() => onSelect(address)}
+            data-current={active}
+          >
+            <span>{rank}</span>
+            <code><i className={side} role="img" aria-label={'Last ' + side} />{short(address)}</code>
+            <span>{tokens(amount)}</span>
+            <i aria-hidden="true" className={'rp-bar ' + side} style={{ width: (100 * (amount / view.nodes[0].amount)) + '%' }} />
+          </button>
+        ))}
+        {!view.count && <p>No open positions at this second. Try Activity to see recent trades.</p>}
+      </div>
+    </aside>
+  );
+}
+
+function TradeList({ panel, view, rows, selected, onSelect, onTrace, onWallet, frame, seekTime }) {
+  const pin = selected && view.nodes.find((n) => n.address === selected);
   const [count, setCount] = useState(50);
   const list = useRef(null);
-  useEffect(() => {
-    if (selected && matchMedia('(max-width:820px)').matches)
-      list.current.closest('aside').scrollIntoView({ block: 'nearest' });
-  }, [selected]);
   useEffect(() => {
     list.current.scrollTop = 0;
     setCount(50);
   }, [selected, frame.time]);
   return (
-    <aside className="rp-tape" aria-label="Trade details">
+    <aside ref={panel} className="rp-tape" aria-label="Trade details">
       <div className="rp-tapehead">
         <h2>{selected ? 'Wallet trades' : 'This second'}</h2>
         {selected ? (
@@ -221,6 +272,13 @@ function TradeList({ rows, selected, onSelect, onTrace, onWallet, frame, seekTim
       {selected && (
         <div className="rp-account">
           <code>{selected}</code>
+          {pin && (
+            <span className="rp-pin">
+              Pinned · {walletMetric(view, pin)}
+              {pin.pinned && pin.rank ? ' · Outside top 100' : ''}
+            </span>
+          )}
+          {view.mode === 'holdings' && <small>Estimates exclude opening balances and transfers.</small>}
           <button onClick={() => onWallet(selected)}>Explore wallet ↗</button>
           <small>All loaded swaps · supply held unknown</small>
         </div>
@@ -247,7 +305,7 @@ function TradeList({ rows, selected, onSelect, onTrace, onWallet, frame, seekTim
             </button>
             <span
               className={t.side}
-              title={t.amount.toLocaleString('en-US') + ' tokens at ' + price(t.price)}
+              title={tokenAmount.format(t.amount) + ' tokens at ' + price(t.price)}
             >
               {dollars(t.usd)}
             </span>
@@ -272,11 +330,13 @@ function TradeList({ rows, selected, onSelect, onTrace, onWallet, frame, seekTim
   );
 }
 export default function ReplayView({ data, memory, onData, onWallet, onTrace }) {
-  const { frames, peak } = useMemo(() => timeline(data.trades), [data]);
+  const { frames, peak, positions } = useMemo(() => timeline(data.trades), [data]);
+  const [mode, setMode] = useState(memory.current.mode || 'holdings');
+  const holdings = mode === 'holdings';
   const [time, setTime] = useState(() => memory.current.at || frames[peak].time);
   const index = atTime(frames, time, peak);
   const frame = frames[index];
-  const [selected, setSelected] = useState(memory.current.selected || null);
+  const [wallet, setWallet] = useState(memory.current.selected || null);
   const [group, setGroup] = useState(memory.current.group || null);
   const [direction, setDirection] = useState(0);
   const [speed, setSpeed] = useState(1);
@@ -284,11 +344,15 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const request = useRef(null);
+  const tradePanel = useRef(null);
   const members = useMemo(() => groupAt(frames, group), [frames, group]);
+  const selected = members && !members.has(wallet) ? null : wallet;
   const prior = useMemo(() => members ? previousBuy(frames, index, members) : -1, [frames, index, members]);
   const view = useMemo(
-    () => snapshot(frames, index, members, selected),
-    [frames, index, members, selected],
+    () => holdings
+      ? holdingsSnapshot(frames, positions, index, members, selected)
+      : snapshot(frames, index, members, selected),
+    [holdings, frames, positions, index, members, selected],
   );
   const walletRows = useMemo(
     () => (selected ? data.trades.filter((t) => t.address === selected).reverse() : null),
@@ -296,8 +360,8 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   );
 
   useEffect(() => {
-    memory.current = { at: time, selected, group };
-  }, [time, selected, group, memory]);
+    memory.current = { at: time, selected, group, mode };
+  }, [time, selected, group, mode, memory]);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
     if (!direction) return;
@@ -326,7 +390,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   }
   function select(address) {
     setDirection(0);
-    setSelected(address);
+    setWallet(address);
   }
   function isolate(side) {
     select(null);
@@ -355,6 +419,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
     const url = new URL('/', location.origin);
     url.searchParams.set('replay', data.mint);
     url.searchParams.set('at', frame.time);
+    url.searchParams.set('view', mode);
     if (members) {
       url.searchParams.set('side', group.side);
       url.searchParams.set('group', group.time);
@@ -367,6 +432,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
       setMessage('Link to this second: ' + url.href);
     }
   }
+  const visible = view.nodes.length - (view.nodes.some((n) => n.pinned) ? 1 : 0);
   const last = frames.length - 1;
   const multiDay = date(frames[0].time) !== date(frames[last].time);
   const change =
@@ -438,15 +504,25 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
             {notice}
           </div>
         )}
-        <WalletScene view={view} mint={data.mint} symbol={data.symbol} selected={selected} onSelect={select} />
+        <WalletScene
+          view={view}
+          mint={data.mint}
+          symbol={data.symbol}
+          selected={selected}
+          onSelect={select}
+          onMode={setMode}
+          onTrades={() => tradePanel.current?.scrollIntoView({ block: 'nearest' })}
+        />
         <div className="rp-key">
           <span>
             <b className="buy">● Buy</b> <b className="sell">● Sell</b><span className="rp-last"> · last side</span>
           </span>
-          <span title="Each dot uses the wallet’s last side and total USD traded in the last 60 seconds. Bright dots traded this second.">
-            {view.nodes.length < view.count ? 'Showing ' + view.nodes.length + ' of ' : ''}
+          <span title={holdings
+            ? 'Top 100 open positions from loaded swaps. Opening balances and transfers are excluded. Bright dots traded this second.'
+            : 'Total USD traded in the last 60 seconds. Bright dots traded this second.'}>
+            {visible < view.count && (holdings ? 'Top ' : '') + visible + ' of '}
             {view.count.toLocaleString('en-US')} {view.count === 1 ? 'wallet' : 'wallets'} ·{' '}
-            <span className="rp-by">size by </span>60s volume
+            <span className="rp-by">size by </span>{holdings ? 'est. tokens' : '60s volume'}
           </span>
         </div>
         <div className="rp-focus">
@@ -475,15 +551,21 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
           )}
         </div>
       </div>
-      <TradeList
-        frame={frame}
-        rows={walletRows || view.trades}
-        selected={selected}
-        onSelect={select}
-        onWallet={onWallet}
-        onTrace={onTrace}
-        seekTime={(t) => seek(atTime(frames, t))}
-      />
+      {holdings && !selected ? (
+        <HolderList view={view} frame={frame} onSelect={select} grouped={!!members} />
+      ) : (
+        <TradeList
+          panel={tradePanel}
+          view={view}
+          frame={frame}
+          rows={walletRows || view.trades}
+          selected={selected}
+          onSelect={select}
+          onWallet={onWallet}
+          onTrace={onTrace}
+          seekTime={(t) => seek(atTime(frames, t))}
+        />
+      )}
       <div className="rp-deck">
         <div className="rp-controls">
           <div className="rp-transport">

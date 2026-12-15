@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createReplayService, normalizeTrade, selectPools } from '../server/replay.js';
-import { atTime, groupAt, previousBuy, snapshot, timeline } from '../src/replay/model.js';
+import { atTime, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline } from '../src/replay/model.js';
 import { tradeGraph } from '../src/replay/scene.js';
 import { layout, routeIds } from '../src/flight/scene.js';
 
@@ -142,8 +142,11 @@ test('Replay validates input and exposes safe errors without leaking upstream me
   await assert.rejects(service(() => Response.json({ data: [] }))(mint), { status: 404 });
 });
 
+function row(time, address, side, usd, amount = 10) {
+  return { time, address, side, usd, amount, price: usd / amount };
+}
+
 test('Replay isolates a second, rewinds to the group’s prior buy, and expires old activity', () => {
-  const row = (time, address, side, usd) => ({ time, address, side, usd, price: usd / 10 });
   const { frames, peak } = timeline([
     row(40, c, 'buy', 6),
     row(41, a, 'buy', 4),
@@ -174,28 +177,162 @@ test('Replay isolates a second, rewinds to the group’s prior buy, and expires 
   ]);
 });
 
-test('3D Replay places token legs on opposite arms with no implied wallet-to-wallet route', () => {
+test('Activity pins an expired selection without counting it or inventing trades', () => {
   const { frames } = timeline([
-    { time: 3, address: a, side: 'buy', price: 1, usd: 5 },
-    { time: 4, address: b, side: 'sell', price: 1, usd: 500 },
-    { time: 5, address: a, side: 'sell', price: 1, usd: 35 },
+    row(5, a, 'buy', 10),
+    row(64, b, 'buy', 20),
+    row(65, c, 'sell', 30),
+  ]);
+  assert.equal(snapshot(frames, 1, null, a).nodes[0].address, a);
+  const expired = snapshot(frames, 2, null, a);
+  assert.equal(expired.count, 2);
+  assert.deepEqual(expired.nodes.at(-1), {
+    address: a, usd: 0, side: null, active: false, pinned: true,
+  });
+  assert.deepEqual(expired.trades, frames[2].trades);
+  assert.deepEqual(snapshot(frames, 2, new Set([b]), a), snapshot(frames, 2, new Set([b])));
+  const idle = snapshot(frames, 2, new Set([a]), a);
+  assert.equal(idle.count, 0);
+  assert.deepEqual(tradeGraph(idle, mint, 'TKN').links, []);
+});
+
+test('Holdings persist across gaps, shrink on partial sales, exit, re-enter and rewind', () => {
+  const { frames, positions } = timeline([
+    row(1, a, 'buy', 4, 10),
+    row(3600, b, 'buy', 80, 6),
+    row(3601, a, 'sell', 8, 7),
+    row(3602, a, 'sell', 12, 4),
+    row(3603, a, 'buy', 1, 20),
+  ]);
+  const view = (index, selected) => holdingsSnapshot(frames, positions, index, null, selected);
+  assert.equal(view(4).maxPosition, 20);
+  assert.deepEqual(view(4).nodes[0], { address: a, amount: 20, side: 'buy', active: true, rank: 1 });
+  assert.deepEqual(view(1).nodes, [
+    { address: a, amount: 10, rank: 1, side: 'buy', active: false },
+    { address: b, amount: 6, rank: 2, side: 'buy', active: true },
+  ]);
+  assert.equal(view(2).mode, 'holdings');
+  assert.equal(view(2).maxPosition, 10);
+  assert.deepEqual(view(2).nodes[1], { address: a, amount: 3, rank: 2, side: 'sell', active: true });
+  assert.equal(view(3).count, 1);
+  assert.equal(view(3).nodes.length, 1);
+  assert.deepEqual(view(3, a).nodes.at(-1), {
+    address: a, amount: 0, rank: null, side: 'sell', active: true, pinned: true,
+  });
+  assert.deepEqual(view(0, b).nodes.at(-1), {
+    address: b, amount: 0, rank: null, side: null, active: false, pinned: true,
+  });
+  const exited = tradeGraph(view(3, a), mint, 'TKN');
+  assert.equal(exited.nodes.at(-1).metricLabel, 'No open position');
+  assert.ok(!exited.links.some((l) => l.source === a || l.target === a));
+  assert.equal(view(4, a).nodes.length, 2);
+  const point = (i) => layout(tradeGraph(view(i, a), mint, 'TKN'), 1).get(a);
+  assert.deepEqual(point(0), point(3));
+  assert.deepEqual(point(0), point(4));
+});
+
+test('Holdings net swaps per wallet and second before clamping, independent of pool order', () => {
+  const { frames, positions } = timeline([
+    row(1, a, 'sell', 8, 11),
+    row(1, a, 'buy', 2, 7),
+    row(1, b, 'buy', 1, 7),
+    row(1, b, 'sell', 4, 11),
+    row(2, a, 'sell', 9, 2),
+    row(2, b, 'buy', 1, 7),
+    row(2, a, 'buy', 11, 7),
+    row(2, b, 'sell', 7, 2),
+    row(2, c, 'buy', 100, 50),
+  ]);
+  assert.equal(positions.get(a).length, 2);
+  const start = holdingsSnapshot(frames, positions, 0);
+  assert.equal(start.count, 0);
+  assert.equal(start.maxPosition, 0);
+  const group = groupAt(frames, { time: 1, side: 'sell' });
+  const isolated = holdingsSnapshot(frames, positions, 1, group, c);
+  assert.equal(isolated.count, 2);
+  assert.equal(isolated.maxPosition, 50);
+  assert.deepEqual(isolated.nodes, [
+    { address: a, amount: 5, rank: 1, side: 'buy', active: true },
+    { address: b, amount: 5, rank: 2, side: 'sell', active: true },
+  ]);
+  assert.deepEqual(isolated.trades, snapshot(frames, 1, group).trades);
+  assert.deepEqual(isolated.trades.map((t) => t.usd), [11, 9, 7, 1]);
+});
+
+test('Decimal exits leave no phantom balances and tiny token positions survive', () => {
+  const { frames, positions } = timeline([
+    row(1, b, 'buy', 1, 0.1),
+    row(2, b, 'buy', 1, 0.2),
+    row(2, a, 'buy', 1, 0.3),
+    row(3, a, 'buy', 1, 1e-9),
+    row(4, b, 'sell', 1, 0.3),
+    row(4, a, 'sell', 1, 0.3),
+  ]);
+  assert.deepEqual(holdingsSnapshot(frames, positions, 1).nodes.map((n) => n.address), [a, b]);
+  assert.deepEqual(holdingsSnapshot(frames, positions, 3).nodes, [
+    { address: a, amount: 1e-9, rank: 1, side: 'sell', active: true },
+  ]);
+});
+
+test('Top 100 breaks ties by address and keeps the selected rank outside the cutoff', () => {
+  const wallets = Array.from({ length: 104 }, (_, i) => String(i).padStart(3, '0'));
+  const last = wallets.at(-1);
+  const { frames, positions } = timeline([
+    ...wallets.map((address, i) => row(1, address, 'buy', i + 1, 5)).reverse(),
+    row(2, last, 'buy', 2, 1),
+  ]);
+  const full = holdingsSnapshot(frames, positions, 0);
+  assert.equal(full.count, 104);
+  assert.deepEqual(full.nodes.map((n) => n.address), wallets.slice(0, 100));
+  assert.deepEqual(holdingsSnapshot(frames, positions, 0, null, wallets[99]), full);
+  const pinned = holdingsSnapshot(frames, positions, 0, null, last);
+  assert.equal(pinned.count, 104);
+  assert.deepEqual(pinned.nodes.slice(0, 100), full.nodes);
+  assert.deepEqual(pinned.nodes[100], {
+    address: last, amount: 5, rank: 104, side: 'buy', active: true, pinned: true,
+  });
+  const next = holdingsSnapshot(frames, positions, 1, null, last);
+  assert.equal(next.nodes.length, 100);
+  assert.deepEqual(next.nodes[0], { address: last, amount: 6, rank: 1, side: 'buy', active: true });
+  const isolated = holdingsSnapshot(frames, positions, 0, new Set([last, wallets[100]]), last);
+  assert.deepEqual(isolated.nodes.map((n) => n.rank), [1, 2]);
+  assert.equal(isolated.nodes[1].address, last);
+});
+
+test('3D Replay fixes each wallet in place across partial sales and view changes', () => {
+  const { frames, positions } = timeline([
+    row(3, a, 'buy', 5, 10),
+    row(4, b, 'sell', 500, 8),
+    row(5, a, 'sell', 35, 7),
   ]);
   const graph = (i) => tradeGraph(snapshot(frames, i), mint, 'TKN');
-  const before = graph(0), current = graph(1), after = graph(2);
+  const current = graph(1), after = graph(2);
   const { root, links, nodes } = current;
   assert.equal(current.tradeReplay, true);
   assert.equal(nodes[0].address, mint);
   assert.deepEqual(routeIds(current), [root]);
   assert.deepEqual(links.map((l) => [l.source, l.target]), [[b, root], [root, a]]);
-  const positions = layout(current, 1);
-  assert.ok(positions.get(a).x < 0 && positions.get(b).x > 0);
-  assert.notEqual(positions.get(a).z, positions.get(b).z);
-  assert.deepEqual(positions.get(a), layout(before, 1).get(a));
+  assert.notDeepEqual(layout(current, 1).get(a), layout(current, 1).get(b));
   assert.ok(nodes[1].tradeCurrent && !nodes[2].tradeCurrent);
   assert.ok(nodes[1].tradeSize > nodes[2].tradeSize);
-  assert.ok(layout(after, 1).get(a).x > 0);
+  assert.deepEqual([after.links[0].source, after.links[0].target], [a, root]);
   assert.equal(after.nodes[1].metricLabel, '$40.00 / 60s');
   assert.equal(after.nodes[1].parent, root);
+  const holdings = (i) => holdingsSnapshot(frames, positions, i);
+  for (const stretch of [1, 1.85]) {
+    const point = (view) => layout(tradeGraph(view, mint, 'TKN', stretch), 1).get(a);
+    const origin = point(snapshot(frames, 0));
+    for (const i of [0, 1, 2]) {
+      assert.deepEqual(point(snapshot(frames, i)), origin);
+      assert.deepEqual(point(holdings(i)), origin);
+    }
+  }
+  const idle = tradeGraph(holdings(1), mint, 'TKN');
+  const partial = tradeGraph(holdings(2), mint, 'TKN');
+  assert.equal(idle.links[0].passive, true);
+  assert.equal(partial.links[0].passive, false);
+  assert.ok(partial.nodes[1].tradeSize < idle.nodes[1].tradeSize);
+  assert.equal(partial.nodes[1].metricLabel, '#1 · 3 tokens');
 });
 
 test('3D Replay never invents swaps when a selected group has no recent activity', () => {

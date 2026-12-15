@@ -328,6 +328,7 @@ export default function App() {
       const selected = params?.get('wallet');
       replayMemory.current = {
         at: Number(params?.get('at')) || undefined,
+        mode: params?.get('view') === 'activity' ? 'activity' : 'holdings',
         group: ['buy', 'sell'].includes(side) && Number.isSafeInteger(time) && time > 0 ? { side, time } : null,
         selected: selected && data.trades.some(t => t.address === selected) ? selected : null,
       };
@@ -543,7 +544,7 @@ export default function App() {
               </h1>
               <p>
                 {replayMode
-                  ? 'Replay Solana buys and sells in 3D. Follow the wallets behind each trade.'
+                  ? 'Follow Solana buys, sells and estimated holdings in 3D.'
                   : mode === 'mint'
                     ? 'Check the launch signer against today’s top holders and trace the funding.'
                     : mode === 'path'
