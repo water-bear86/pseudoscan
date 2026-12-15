@@ -1,6 +1,7 @@
 // Shared by the development server and the standalone production server.
 
 import { traceFunding, FundingError } from './funding.js';
+import { createAccess } from './access.js';
 import { createReplayService, ReplayError } from './replay.js';
 import { createReplayFunding, validReplayFunding } from './replayFunding.js';
 import { createGecko, enrich } from './coingecko.js';
@@ -76,7 +77,7 @@ function requestBudget(clientLimit = 240, totalLimit = 2400) {
       clients.clear();
     }
     const ip = req.headers['x-forwarded-for']?.split(',').at(-1).trim() || req.socket.remoteAddress;
-    const cost = path === '/api/replay/funding' ? 1 : path === '/api/path' || path === '/api/crawl' ? 25 :
+    const cost = path === '/api/replay/funding' || path === '/api/access/session' ? 1 : path === '/api/path' || path === '/api/crawl' ? 25 :
       path === '/api/funding' ? 15 : path.startsWith('/api/creator/') ? 2 : 5;
     const count = (clients.get(ip) || 0) + cost;
     if (count > clientLimit || total + cost > totalLimit) return false;
@@ -270,6 +271,7 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
   const allow = requestBudget();
   const allowScan = requestBudget(3, 8);
   const replayFunding = createReplayFunding();
+  const access = createAccess({ hosted });
   let scanningFunding = false;
   let active = 0;
   let runningJobs = 0;
@@ -347,6 +349,10 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
       if ((hosted || fundingScan) && (url.searchParams.has('rpc') || url.searchParams.has('rpcUrl') ||
           params.rpcUrl != null || params.rpc != null))
         return json(res, 403, { error: 'Custom RPC endpoints are disabled.' });
+      if (p.startsWith('/api/access/')) {
+        const { status, data } = access(req, res, p, params);
+        return json(res, status, data);
+      }
       const rpcUrl = (params.rpcUrl ?? url.searchParams.get('rpc')) || undefined;
       if (rpcUrl && (typeof rpcUrl !== 'string' || rpcUrl.length > 2048 ||
           !URL.canParse(rpcUrl) || new URL(rpcUrl).protocol !== 'https:'))

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import Access from './Access.jsx';
 import GraphCanvas from './GraphCanvas.jsx';
 import FlowView from './FlowView.jsx';
 import Inspector from './Inspector.jsx';
@@ -828,14 +829,7 @@ export default function App() {
           )}
         </div>
         <div className="topbar-right">
-          {landing && (
-            <span className="ps-solana">
-              <svg aria-hidden="true" viewBox="0 0 24 20" width="17" fill="currentColor">
-                <path d="M4 1H24L20 5H0ZM0 8H20L24 12H4ZM4 15H24L20 19H0Z" />
-              </svg>
-              Solana
-            </span>
-          )}
+          <Access />
           <div className="ps-switch" hidden={landing || mode === 'mint' || replayMode}>
             <button
               aria-pressed={!spatial}

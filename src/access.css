@@ -1,0 +1,75 @@
+.psuedo .ps-account {
+  display:inline-flex; align-items:center; justify-content:center; gap:9px;
+  height:38px; padding:0 14px; border:1px solid #354956; border-radius:9px;
+  background:#0c1621ed; color:#edf5ff; white-space:nowrap; font:16px var(--ui);
+}
+.ps-account svg {color:var(--mint); flex:none}
+.psuedo .ps-account:is(:hover,[data-active=true]) {background:#123133; border-color:#3e8077; color:var(--mint)}
+.ps-account .ps-address {font:17px var(--mono)}
+.psuedo .ps-access {
+  width:min(418px, calc(100vw - 28px)); max-width:none; max-height:calc(100dvh - 32px);
+  padding:0; margin:auto; border:1px solid #304454; border-radius:18px;
+  color:#edf5ff; background:var(--panel); box-shadow:0 26px 88px #0009;
+  text-align:left; white-space:normal; font:17px/1.35 var(--ui); overscroll-behavior:contain;
+}
+.ps-access::backdrop {background:#030911c4; backdrop-filter:blur(5px)}
+.ps-access-body {padding:clamp(16px, 5vw, 26px)}
+.ps-access-header {display:flex; align-items:center; gap:9px; margin-bottom:23px}
+.ps-access .ps-dismiss {
+  margin:-6px -7px -6px auto; width:40px; height:40px;
+  border:none; border-radius:8px; background:transparent; color:#aec2d5; font-size:21px;
+}
+.ps-access .ps-dismiss:hover,.ps-access .ps-guest:hover {color:var(--mint); background:#142534}
+.ps-access h2 {font-size:clamp(22px, 6.5vw, 29px); margin:0; line-height:1.1; letter-spacing:-.025em}
+.ps-access em {font:italic 600 1em 'Montserrat', sans-serif; color:var(--mint)}
+.ps-access p {color:#bbcede; font-size:17px; margin:12px 0 20px}
+.ps-access p[role] {margin:12px 0 0; overflow-wrap:anywhere; color:var(--mint)}
+.ps-access p[role=alert] {color:#ffb384}
+.ps-access code,.ps-no-wallet,.ps-access .ps-wallet {
+  display:block; padding:14px 16px; background:#101d2a; border:1px solid #263c4e; border-radius:10px;
+  color:#b9cddd; overflow-wrap:anywhere;
+}
+.ps-access code {color:var(--mint); font-size:18px; margin-top:16px; user-select:all}
+.ps-no-wallet strong {display:block; color:#edf5ff; margin-bottom:5px; font-weight:400; font-size:18px}
+.ps-access .ps-wallet {
+  width:100%; display:flex; align-items:center; gap:12px; padding:12px 16px;
+  color:#edfffb; font-size:18px; margin-top:8px; border-color:#30655f; background:#102928;
+}
+.ps-wallet img {border-radius:6px}
+.ps-wallet span {margin-left:auto; color:var(--mint)}
+.ps-access .ps-wallet:hover {border-color:var(--mint)}
+.ps-code {margin-top:10px}
+.ps-code summary {cursor:pointer; color:#afc3d4; line-height:44px; font-size:16px}
+.ps-code summary::marker {color:var(--accent)}
+.ps-code summary:hover {color:var(--mint)}
+.ps-access .ps-code p {font-size:15px; margin:0 0 8px}
+.ps-code form {display:flex; gap:8px; margin:0 0 14px}
+.ps-code input {
+  flex:1; min-width:0; width:100%; background:var(--sky); padding:0 12px;
+  font:17px var(--mono); color:white; border:1px solid #344859; border-radius:8px;
+}
+.ps-access .ps-action,.ps-access .ps-guest {min-height:44px; border:0; border-radius:8px; font-size:17px}
+.ps-access .ps-action {background:var(--mint); padding:0 16px; color:#072924}
+.ps-access .ps-action:hover {background:#98ffeb}
+.ps-access .ps-guest {width:100%; margin-top:12px; background:#182637; color:#dfecf6}
+@media(max-width:1240px) {
+  .psuedo:not(.landing) .ps-account {width:38px; padding:0}
+  .psuedo:not(.landing) .ps-account span {display:none}
+}
+@media(min-width:560px) and (max-width:610px), (min-width:940px) and (max-width:1020px) {
+  .psuedo:not(.landing) .ps-mark {width:28px}
+  .psuedo:not(.landing) .ps-wordmark {width:99px}
+  .psuedo:not(.landing) .brand {gap:5px}
+  .psuedo:not(.landing) .topbar {padding-inline:9px; gap:6px}
+  .psuedo:not(.landing) .topbar-right {gap:5px}
+  .psuedo:not(.landing) .ps-tabs button {padding-inline:4px}
+}
+@media(max-width:420px) {
+  .landing .ps-account {padding:0 10px; gap:6px}
+  .landing .ps-account .ps-address {font-size:15px}
+  .psuedo:not(.landing) .ps-switch button {padding-inline:6px}
+}
+@media(max-width:359px) {
+  .landing .ps-wordmark {max-width:110px}
+  .landing .ps-account {padding:0 8px}
+}

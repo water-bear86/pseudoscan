@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node server/start.js",
     "test": "node --test",
@@ -13,6 +15,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@solana/wallet-standard-util": "^1.2.0",
+    "@wallet-standard/app": "^1.1.1",
+    "bs58": "^6.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-force-graph-2d": "^1.27.0",
