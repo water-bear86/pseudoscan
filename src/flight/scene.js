@@ -327,6 +327,10 @@ export function createScene(el, handlers) {
     if (hover !== id) {
       hover = id;
       canvas.style.cursor = hover ? 'pointer' : 'grab';
+      if (handlers.hover) {
+        const n = id ? points.find((p) => p.id === id) : null;
+        handlers.hover(n ? id : null, n?.x ?? 0, n?.y ?? 0, n);
+      }
     }
   };
 

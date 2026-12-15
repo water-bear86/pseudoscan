@@ -858,6 +858,8 @@ export default function App() {
                   onExpandPath={expand}
                   onCollapsePath={collapsePath}
                   loading={loading || (mode === 'path' && !!expandingPath)}
+                  market={market}
+                  pathScans={mode === 'path' ? pathScans : null}
                 />
               </Suspense>
             ) : mode === 'explore' ? (

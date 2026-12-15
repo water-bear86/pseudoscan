@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { getTrace, getNeighborsOf, getNames, getCreator } from './api.js';
+import { getTrace, getNeighborsOf, getNames, getCreator, getAccount, enrich } from './api.js';
 import { profileGraph, brandImage, withLabels, lookupNames, flowIds } from './flight/labels.js';
 import { short } from './util.js';
+import { nodeFacts } from './flight/nodeInfo.js';
+import { NodeFacts, HoverCard } from './flight/NodeFacts.jsx';
 import { KNOWN_MINT } from '../server/transfers.js';
-import { makeGraph, traceGraph, unitString, combine, collapseFlow, developerTransfers } from './flight/graph.js';
+import { makeGraph, traceGraph, unitString, combine, collapseFlow, developerTransfers, hiddenByCollapse, scansAtOrBeyond, reachableBranches } from './flight/graph.js';
 import { createScene, routeIds, createLandingFlight, drawLandingStill } from './flight/scene.js';
 import './flight/flight.css';
 
@@ -367,6 +369,52 @@ function WalletView({
   );
   const route = useMemo(() => routeIds(model), [model]);
   const selected = model.nodes.find((n) => n.id === picked);
+  // Richer node info. Balances and market PnL load lazily per selected or
+  // hovered account and are cached for the life of this view.
+  const [accounts, setAccounts] = useState({});
+  const [localMarket, setLocalMarket] = useState({ tokens: {}, wallets: {} });
+  const [hover, setHover] = useState(null);
+  const asked = useRef({ accounts: new Set(), market: new Set() });
+  const marketData = useMemo(() => {
+    const tokens = { ...(localMarket.tokens || {}), ...(market?.tokens || {}) };
+    const wallets = { ...(localMarket.wallets || {}), ...(market?.wallets || {}) };
+    return { tokens, wallets };
+  }, [market, localMarket]);
+  const hoverId = hover?.id && hover.id !== picked ? hover.id : null;
+  const wanted = [picked, hoverId].filter(Boolean).join('|');
+  useEffect(() => {
+    const ids = wanted.split('|').filter(Boolean);
+    for (const id of ids) {
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id)) continue;
+      if (!asked.current.accounts.has(id)) {
+        asked.current.accounts.add(id);
+        getAccount(id, rpcUrl)
+          .then((acct) => setAccounts((prev) => ({ ...prev, [id]: acct })))
+          .catch(() => asked.current.accounts.delete(id));
+      }
+    }
+    const missing = ids.filter(
+      (id) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) && !marketData.wallets[id] && !asked.current.market.has(id),
+    );
+    if (!missing.length) return;
+    missing.forEach((id) => asked.current.market.add(id));
+    const mints = new Set(['So11111111111111111111111111111111111111112']);
+    for (const id of missing)
+      for (const m of nodeFacts(id, { flow, branches, graph: pathScans ? graph : null }).tokens) mints.add(m.mint);
+    enrich([...mints].slice(0, 30), missing).then((result) => {
+      if (!result?.wallets) return;
+      setLocalMarket((prev) => ({
+        tokens: { ...(prev.tokens || {}), ...(result.tokens || {}) },
+        wallets: { ...(prev.wallets || {}), ...(result.wallets || {}) },
+      }));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted]);
+  const factsFor = (id) =>
+    id ? nodeFacts(id, { flow, branches, graph: pathScans ? graph : null, market: marketData }) : null;
+  const selectedFacts = selected ? factsFor(selected.id) : null;
+  const marketState = (id) =>
+    marketData.wallets[id] ? 'ok' : asked.current.market.has(id) ? 'none' : 'loading';
   const root = model.nodes[0];
   const nodes = model.nodes;
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
@@ -502,6 +550,7 @@ function WalletView({
     reset,
     layer: setLayer,
     expand,
+    hover: (id, x, y, node) => setHover(id ? { id, x, y, node } : null),
   };
   useEffect(() => {
     const key = Symbol();
@@ -510,7 +559,7 @@ function WalletView({
     const change = () => setReduced(motion.matches);
     motion.addEventListener('change', change);
     const actions = {};
-    for (const key of ['tick', 'select', 'manual', 'edge', 'failed', 'layer', 'expand'])
+    for (const key of ['tick', 'select', 'manual', 'edge', 'failed', 'layer', 'expand', 'hover'])
       actions[key] = (...args) => latest.current[key](...args);
     try {
       scene.current = createScene(el.current, actions);
@@ -623,6 +672,9 @@ function WalletView({
         role="application"
         aria-label="Drag to explore. Use arrow keys to move between layers, Space to play or Esc to reset."
       />
+      {hoverId && !showList && (
+        <HoverCard hover={hover} facts={factsFor(hoverId)} account={accounts[hoverId]} />
+      )}
       <div className="map-id">
         <div className="map-kicker">
           <i />
@@ -838,6 +890,9 @@ function WalletView({
               Explorer ↗
             </a>
           </div>
+          {selectedFacts && (
+            <NodeFacts facts={{ ...selectedFacts, kind: selected.kind }} account={accounts[active.id]} />
+          )}
           <button
             className="map-expand"
             disabled={!!pending || origin || loading}
