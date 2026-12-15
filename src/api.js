@@ -160,3 +160,20 @@ export async function enrich(mints = [], wallets = [], cgKey) {
     return { tokens: {}, wallets: {} };
   }
 }
+
+// Dev connector: heuristic "likely same operator" links for the loaded graph.
+// Never throws; a failure returns no edges so the graph still renders.
+export async function getLinks(body, signal) {
+  try {
+    const r = await fetch('/api/links', {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) return { edges: [], error: 'Connector unavailable.' };
+    return r.json();
+  } catch {
+    return { edges: [], error: 'Connector unavailable.' };
+  }
+}

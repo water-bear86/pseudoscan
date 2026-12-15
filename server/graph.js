@@ -131,6 +131,8 @@ export async function getNeighbors(address, seenSigs, opts = {}) {
   for (const tx of txs) {
     if (!tx) continue;
     const blockTime = tx.blockTime || null;
+    const slot = Number.isSafeInteger(tx.slot) ? tx.slot : null;
+    const programs = invokedPrograms(tx);
     const sig = tx.transaction?.signatures?.[0] || null;
     for (const t of settledTransfers(tx)) {
       let other;
@@ -166,7 +168,7 @@ export async function getNeighbors(address, seenSigs, opts = {}) {
       c.count++;
       if (c.txs.length < 12) {
         c.txs.push({
-          sig, blockTime, amount: t.amount, mint: t.mint, kind: t.kind, dir,
+          sig, blockTime, slot, programs, amount: t.amount, mint: t.mint, kind: t.kind, dir,
           solRecipients: t.solRecipients,
         });
       }
@@ -195,4 +197,40 @@ export async function getNeighbors(address, seenSigs, opts = {}) {
     n.label = c.label;
   }
   return neighbors;
+}
+
+// Program IDs invoked by a transaction, excluding routine infrastructure
+// (System, Compute Budget, token programs, ATA, loaders). Used as a weak
+// "same tooling" signal by the dev connector.
+const ROUTINE_PROGRAMS = new Set([
+  ...SKIP,
+  'AddressLookupTab1e1111111111111111111111111',
+  'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+  'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
+  // Widely used launchpads, DEXes, routers and fee programs say nothing
+  // distinctive about who operates a wallet.
+  '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P', // Pump.fun
+  'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA', // PumpSwap
+  'LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj', // Raydium LaunchLab
+  'dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN', // Meteora DBC
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8', // Raydium AMM v4
+  'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C', // Raydium CPMM
+  'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK', // Raydium CLMM
+  'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc', // Orca Whirlpool
+  'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo', // Meteora DLMM
+  'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4', // Jupiter v6
+  'JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB', // Jupiter v4
+]);
+export function invokedPrograms(tx) {
+  const msg = tx?.transaction?.message;
+  if (!msg) return [];
+  const keys = (msg.accountKeys || []).map((k) => (typeof k === 'string' ? k : k?.pubkey));
+  const ids = new Set();
+  const visit = (ix) => {
+    const id = ix?.programId || (Number.isInteger(ix?.programIdIndex) ? keys[ix.programIdIndex] : null);
+    if (typeof id === 'string' && !ROUTINE_PROGRAMS.has(id)) ids.add(id);
+  };
+  for (const ix of msg.instructions || []) visit(ix);
+  for (const inner of tx.meta?.innerInstructions || []) for (const ix of inner.instructions || []) visit(ix);
+  return [...ids].slice(0, 8);
 }

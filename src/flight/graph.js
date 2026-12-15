@@ -115,7 +115,7 @@ export function makeGraph({ center = '', flow, graph, path } = {}) {
       // by direction, since a single signature can cover several transfers.
       for (const tx of n.txs || []) {
         if (tx.dir !== dir || !Number.isFinite(tx.blockTime) || tx.blockTime <= 0) continue;
-        const { blockTime, sig, amount, kind, mint } = tx;
+        const { blockTime, sig, amount, kind, mint, slot, programs } = tx;
         events.push({
           source,
           target,
@@ -125,6 +125,8 @@ export function makeGraph({ center = '', flow, graph, path } = {}) {
           kind,
           mint,
           solRecipients: tx.solRecipients,
+          slot: Number.isSafeInteger(slot) ? slot : null,
+          programs: Array.isArray(programs) ? programs : [],
         });
       }
     }

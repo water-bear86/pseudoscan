@@ -3,6 +3,7 @@
 import { traceFunding, FundingError } from './funding.js';
 import { createReplayService, ReplayError } from './replay.js';
 import { createGecko, enrich } from './coingecko.js';
+import { createLinkService } from './links.js';
 import { randomUUID } from 'node:crypto';
 import { crawl } from './crawl.js';
 import { findPath } from './pathfind.js';
@@ -249,6 +250,7 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
     if (!services.has(k)) services.set(k, { gecko: createGecko(k), replay: createReplayService(k) });
     return services.get(k);
   };
+  const linkService = createLinkService();
   const jobs = new Map();
   const cached = responseCache();
   const allow = requestBudget();
@@ -320,6 +322,16 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
           return json(res, 200, await enrich(getServices(cgKey).gecko, { mints, wallets }));
         } catch {
           return json(res, 502, { error: 'Market enrichment is unavailable.' });
+        }
+      }
+
+      if (p === '/api/links' && req.method === 'POST') {
+        if (!Array.isArray(params.nodes) || !Array.isArray(params.scans))
+          return json(res, 400, { error: 'Send the loaded graph nodes and scans.' });
+        try {
+          return json(res, 200, await linkService(params, rpcUrl));
+        } catch {
+          return json(res, 200, { edges: [], partial: true, error: 'Connector unavailable.' });
         }
       }
 

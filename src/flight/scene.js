@@ -622,6 +622,7 @@ export function createScene(el, handlers) {
       n.marker = marker;
       tags.append(marker);
     }
+    drawOperatorLinks();
     updateContrast();
     tagEls = Array.from({ length: 19 }, () => {
       const tag = document.createElement('div');
@@ -655,6 +656,35 @@ export function createScene(el, handlers) {
         badgeEls.set(n.id, badge);
       }
     }
+  }
+
+  let operatorLines = null;
+  // Dashed glowing "likely same operator" links from the dev connector.
+  function drawOperatorLinks() {
+    if (operatorLines) {
+      operatorLines.removeFromParent();
+      operatorLines.geometry.dispose();
+      operatorLines.material.dispose();
+      operatorLines = null;
+    }
+    const edges = state.operatorLinks;
+    if (tracing || !state.operatorOn || !Array.isArray(edges) || !edges.length) return;
+    const at = new Map(points.map((n) => [n.id, n.p]));
+    const coords = [];
+    const colors = [];
+    for (const e of edges) {
+      const a = at.get(e.source);
+      const b = at.get(e.target);
+      if (!a || !b) continue;
+      const curve = linkCurve(a, b);
+      const strength = 0.55 + 0.45 * Math.max(0, Math.min(1, e.score || 0));
+      const color = new T.Color('#ff5fd2').multiplyScalar(strength).toArray();
+      drawSegments(curve, true, 48, (p, q) => {
+        coords.push(...p.toArray(), ...q.toArray());
+        colors.push(...color, ...color);
+      });
+    }
+    if (coords.length) operatorLines = lineSet(group, coords, colors, 0.95);
   }
 
   function updateContrast() {
@@ -1089,6 +1119,9 @@ export function createScene(el, handlers) {
       return tourStop(route, progress);
     },
     set(next) {
+      const operatorChanged =
+        ('operatorLinks' in next && next.operatorLinks !== state.operatorLinks) ||
+        ('operatorOn' in next && next.operatorOn !== state.operatorOn);
       const badgesChanged =
         'badges' in next &&
         (next.badges?.size !== state.badges?.size ||
@@ -1104,7 +1137,7 @@ export function createScene(el, handlers) {
         hovered(null);
         updateContrast();
       }
-      if (badgesChanged && builtModel) {
+      if ((badgesChanged || operatorChanged) && builtModel) {
         const model = builtModel;
         builtModel = null;
         build(model, builtExpanded, spreadTarget);

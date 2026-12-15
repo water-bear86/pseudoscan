@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { getTrace, getNeighborsOf, getNames, getCreator, getAccount, enrich } from './api.js';
+import { getTrace, getNeighborsOf, getNames, getCreator, getAccount, enrich, getLinks } from './api.js';
 import { profileGraph, brandImage, withLabels, lookupNames, flowIds } from './flight/labels.js';
 import { short } from './util.js';
 import { nodeFacts } from './flight/nodeInfo.js';
@@ -338,6 +338,8 @@ function WalletView({
   const [layer, setLayer] = useState(0);
   const [undoStack, setUndoStack] = useState([]);
   const knownKids = useRef(new Map());
+  const [operatorOn, setOperatorOn] = useState(true);
+  const [operator, setOperator] = useState({ edges: [], loading: false, error: null, history: null });
 
   const base = useMemo(
     () =>
@@ -671,6 +673,84 @@ function WalletView({
   useEffect(() => {
     scene.current?.set({ badges });
   }, [badges, model]);
+  // Ask the server for likely-same-operator links whenever the loaded graph changes.
+  const scanKey = graph
+    ? 'path:' + (path || []).join(',') + ':' + (pathScans || []).map((s) => s.address).join(',')
+    : [flow?.address, ...branches.map((b) => b.address)].join(',');
+  useEffect(() => {
+    if (model.trace) return;
+    const controller = new AbortController();
+    // Compact payload: only the fields the scorer reads, so large graphs stay
+    // under the server's 32 KB request limit.
+    const slim = (n, dir) => ({
+      address: n.address,
+      kind: n.kind,
+      [dir + 'Count']: n[dir + 'Count'],
+      txs: (n.txs || [])
+        .filter((tx) => tx.dir === dir)
+        .slice(0, 8)
+        .map(({ sig, blockTime, slot, amount, kind, dir: d, solRecipients, programs }) => ({
+          sig, blockTime, slot, amount, kind, dir: d, solRecipients, programs,
+        })),
+    });
+    const scans = graph
+      ? []
+      : [flow, ...branches].filter((row) => row?.address).map((row) => ({
+          address: row.address,
+          inflows: (row.inflows || []).map((n) => slim(n, 'in')),
+          outflows: (row.outflows || []).map((n) => slim(n, 'out')),
+        }));
+    if (!scans.length) {
+      setOperator({ edges: [], loading: false, error: null, history: null });
+      return;
+    }
+    const nodes = model.nodes.map((n) => ({
+      id: n.id,
+      kind: n.kind,
+      brand: n.brand || null,
+      name: n.name || null,
+      aliases: n.aliases || [],
+      creator: n.creator ? { label: n.creator.label, launches: (n.creator.launches || []).map((l) => ({ mint: l.mint, symbol: l.symbol })) } : null,
+      degree: n.degree,
+    }));
+    const holders = [];
+    for (const t of Object.values(market?.tokens || {}))
+      for (const h of t?.topHolders || []) if (h.address) holders.push(h.address);
+    setOperator((prev) => ({ ...prev, loading: true }));
+    const timer = setTimeout(() => {
+      const body = { root: model.root, nodes, scans, holders: [...new Set(holders)].slice(0, 50) };
+      // Drop the oldest branch scans until the request fits comfortably.
+      const size = () => new TextEncoder().encode(JSON.stringify(body)).length;
+      while (body.scans.length > 1 && size() > 30000) body.scans.pop();
+      // Still too large: thin the per-counterparty transaction samples.
+      for (let keep = 4; size() > 30000 && keep >= 1; keep--)
+        for (const scan of body.scans)
+          for (const n of [...scan.inflows, ...scan.outflows]) n.txs = (n.txs || []).slice(0, keep);
+      if (size() > 30000) body.nodes = body.nodes.map(({ id, kind, brand }) => ({ id, kind, brand }));
+      getLinks(body, controller.signal).then(
+        (result) => {
+          if (controller.signal.aborted) return;
+          setOperator({ edges: result.edges || [], loading: false, error: result.error || null, history: result.history || null });
+        },
+      );
+    }, 400);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanKey, profiles]);
+  const operatorEdges = useMemo(() => {
+    const ids = new Set(model.nodes.map((n) => n.id));
+    return (operator.edges || []).filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [operator, model]);
+  useEffect(() => {
+    scene.current?.set({ operatorLinks: operatorEdges, operatorOn });
+  }, [operatorEdges, operatorOn, model]);
+  const operatorFor = (id) =>
+    operatorEdges
+      .filter((e) => e.source === id || e.target === id)
+      .map((e) => ({ ...e, other: e.source === id ? e.target : e.source }));
   useEffect(() => {
     scene.current?.set({
       wide,
@@ -820,6 +900,18 @@ function WalletView({
             <button type="button" disabled={!!pending || loading} onClick={() => collapse(null)}>
               <Icon name="fold" size={14} />
               Collapse all
+            </button>
+          )}
+          {!graph && (
+            <button
+              type="button"
+              className="map-operator-toggle"
+              aria-pressed={operatorOn}
+              title="Show dashed links between wallets that look like the same operator"
+              onClick={() => setOperatorOn(!operatorOn)}
+            >
+              <Icon name="route" size={14} />
+              {operator.loading ? 'Checking operators…' : 'Same operator' + (operatorEdges.length ? ' · ' + operatorEdges.length : '')}
             </button>
           )}
           {undoStack.length > 0 && (
@@ -982,6 +1074,25 @@ function WalletView({
               Explorer ↗
             </a>
           </div>
+          {operatorOn && selected && operatorFor(selected.id).length > 0 && (
+            <section className="operator-links" aria-label="Likely same operator">
+              <small>Likely same operator · heuristic</small>
+              {operatorFor(selected.id).map((e) => (
+                <div className="operator-link" key={e.source + e.target}>
+                  <button type="button" className="map-row operator-peer" onClick={() => select(e.other)}>
+                    <AccountName node={byId.get(e.other)} />
+                    <b className="operator-score">{Math.round(e.score * 100)}%</b>
+                  </button>
+                  <ul>
+                    {e.reasons.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+              <em>Inferred from sampled funding, timing and labels. Not proof of ownership.</em>
+            </section>
+          )}
           {selectedFacts && (
             <NodeFacts facts={{ ...selectedFacts, kind: selected.kind }} account={accounts[active.id]} />
           )}
@@ -1007,7 +1118,7 @@ function WalletView({
               className="map-expand map-fold-layer"
               disabled={!!pending || loading}
               onClick={() => collapseLayer(active.id)}
-              title="Collapse every opened branch at this layer or further out"
+              aria-label="Collapse every opened branch at this layer or further out"
             >
               <Icon name="fold" size={15} />
               Collapse to this layer
