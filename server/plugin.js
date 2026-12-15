@@ -2,6 +2,7 @@
 
 import { traceFunding, FundingError } from './funding.js';
 import { createReplayService, ReplayError } from './replay.js';
+import { createReplayFunding, validReplayFunding } from './replayFunding.js';
 import { createGecko, enrich } from './coingecko.js';
 import { randomUUID } from 'node:crypto';
 import { crawl } from './crawl.js';
@@ -63,7 +64,7 @@ function responseCache() {
   };
 }
 
-function requestBudget() {
+function requestBudget(clientLimit = 240, totalLimit = 2400) {
   const clients = new Map();
   let reset = 0;
   let total = 0;
@@ -75,10 +76,10 @@ function requestBudget() {
       clients.clear();
     }
     const ip = req.headers['x-forwarded-for']?.split(',').at(-1).trim() || req.socket.remoteAddress;
-    const cost = path === '/api/path' || path === '/api/crawl' ? 25 :
+    const cost = path === '/api/replay/funding' ? 1 : path === '/api/path' || path === '/api/crawl' ? 25 :
       path === '/api/funding' ? 15 : path.startsWith('/api/creator/') ? 2 : 5;
     const count = (clients.get(ip) || 0) + cost;
-    if (count > 240 || total + cost > 2400) return false;
+    if (count > clientLimit || total + cost > totalLimit) return false;
     total += cost;
     clients.set(ip, count);
     return true;
@@ -267,6 +268,9 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
   const jobs = new Map();
   const cached = responseCache();
   const allow = requestBudget();
+  const allowScan = requestBudget(3, 8);
+  const replayFunding = createReplayFunding();
+  let scanningFunding = false;
   let active = 0;
   let runningJobs = 0;
   const busy = res => json(res, 429, { error: 'Other searches are running. Try again shortly.' });
@@ -330,7 +334,8 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
           return json(res, 400, { error: 'Expected a JSON object up to 32 KB.' });
         }
       }
-      if (hosted && (url.searchParams.has('rpc') || url.searchParams.has('rpcUrl') ||
+      const fundingScan = p === '/api/replay/funding';
+      if ((hosted || fundingScan) && (url.searchParams.has('rpc') || url.searchParams.has('rpcUrl') ||
           params.rpcUrl != null || params.rpc != null))
         return json(res, 403, { error: 'Custom RPC endpoints are disabled.' });
       const rpcUrl = (params.rpcUrl ?? url.searchParams.get('rpc')) || undefined;
@@ -424,32 +429,39 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
         return json(res, 200, { address: address || null });
       }
 
-      if (req.method === 'POST' && (p === '/api/crawl' || p === '/api/path')) {
+      if (req.method === 'POST' && (fundingScan || p === '/api/crawl' || p === '/api/path')) {
         const scanning = p === '/api/crawl';
         const { address, from, to, depth = 1, maxDepth = 2, maxNodes = 300 } = params;
-        if ((scanning ? !isAddress(address) : !isAddress(from) || !isAddress(to)) ||
+        if (fundingScan) {
+          if (!validReplayFunding(params))
+            return json(res, 400, { error: 'Provide a mint and 2–100 unique wallets with first buy times in Unix seconds.' });
+        } else if ((scanning ? !isAddress(address) : !isAddress(from) || !isAddress(to)) ||
             ![1, 2, 3].includes(scanning ? depth : maxDepth) ||
             !Number.isInteger(maxNodes) || maxNodes < 1 || maxNodes > 300)
           return json(res, 400, { error: 'Invalid search parameters.' });
         if (runningJobs >= 3 || jobs.size >= 100) return busy(res);
+        if (fundingScan && (scanningFunding || (hosted && !allowScan(req, p)))) return busy(res);
         const id = randomUUID();
         const job = { status: 'running', progress: {}, result: null, error: null };
         jobs.set(id, job);
         runningJobs++;
-        const fn = scanning ? crawl : findPath;
-        const opts = { address, from, to, depth, maxDepth, maxNodes, rpcUrl,
-          onProgress: (pg) => Object.assign(job.progress, pg) };
-        fn(opts)
+        if (fundingScan) scanningFunding = true;
+        const fn = fundingScan ? replayFunding : scanning ? crawl : findPath;
+        const onProgress = pg => Object.assign(job.progress, pg);
+        fn(fundingScan ? { holders: params.holders, onProgress } :
+          { address, from, to, depth, maxDepth, maxNodes, rpcUrl, onProgress })
           .then((result) => {
             job.status = 'done';
             job.result = result;
           })
-          .catch(() => {
+          .catch(error => {
             job.status = 'error';
-            job.error = 'The graph search failed. Please try again.';
+            job.error = fundingScan && error instanceof FundingError
+              ? error.message : 'The graph search failed. Please try again.';
           })
           .finally(() => {
             runningJobs--;
+            if (fundingScan) scanningFunding = false;
             setTimeout(() => jobs.delete(id), 120_000).unref();
           });
         return json(res, 200, { jobId: id });

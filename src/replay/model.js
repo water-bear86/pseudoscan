@@ -1,7 +1,10 @@
+import { infrastructure } from '../market.js';
+
 // Frames are seconds with trades. Scrubbing skips idle periods rather than
 // inventing prices for missing history. The server returns oldest first.
 export function timeline(trades) {
   const frames = [];
+  const firstBuys = new Map();
   let peak = 0;
   for (const t of trades) {
     let frame = frames.at(-1);
@@ -12,11 +15,13 @@ export function timeline(trades) {
     frame.trades.push(t);
     frame.usd += t.usd;
     frame.price = t.price;
-    if (t.side === 'buy') frame.buys++;
-    else frame.sells++;
+    if (t.side === 'buy') {
+      frame.buys++;
+      if (!firstBuys.has(t.address)) firstBuys.set(t.address, t.time);
+    } else frame.sells++;
     if (frame.usd > frames[peak].usd) peak = frames.length - 1;
   }
-  return { frames, peak, positions: indexPositions(frames) };
+  return { frames, peak, positions: indexPositions(frames), firstBuys };
 }
 
 // Accumulate the decimal amounts supplied by the API in integer units. This
@@ -151,6 +156,58 @@ export function holdingsSnapshot(frames, positions, index, group, selected) {
     nodes.push({ ...node(pin, pinRank), pinned: true });
   }
   return { mode: 'holdings', nodes, count, maxPosition: frame.maxPosition, trades: frameTrades(frame, group) };
+}
+
+export function fundingTargets(view, firstBuys) {
+  if (view.mode !== 'holdings') return [];
+  return view.nodes
+    .filter(({ address, rank, amount, pinned }) =>
+      !pinned && rank > 0 && rank <= HOLDINGS_LIMIT && amount > 0 && firstBuys.has(address))
+    .map(({ address }) => ({ address, before: firstBuys.get(address) }));
+}
+
+// Scrubbing changes the holders. Loading older history can also move a
+// wallet's first buy, invalidating its scan even if it is still in view.
+export function fundingSnapshot(targets, report) {
+  const holders = new Map(report?.holders.map((holder) => [holder.address, holder]));
+  const verified = new Map();
+  let limited = 0, missing = 0, failed = 0;
+  for (const { address, before } of targets) {
+    const holder = holders.get(address);
+    if (!holder || holder.before !== before) {
+      missing++;
+      continue;
+    }
+    if (holder.limited) limited++;
+    if (holder.checked) verified.set(address, before);
+    else failed++;
+  }
+
+  const senders = new Map();
+  for (const payment of report?.payments || []) {
+    const { from, to, blockTime, slot } = payment;
+    const before = verified.get(to);
+    if (!from || from === to || before == null || !Number.isSafeInteger(blockTime) || blockTime >= before)
+      continue;
+    if (!senders.has(from)) senders.set(from, { recipients: new Map(), batch: false });
+    const sender = senders.get(from);
+    if (payment.batchSize > 1) sender.batch = true;
+    const last = sender.recipients.get(to);
+    if (!last || blockTime > last.blockTime || (blockTime === last.blockTime && slot > last.slot))
+      sender.recipients.set(to, payment);
+  }
+
+  const groups = [];
+  for (const [address, { recipients, batch }] of senders) {
+    if (recipients.size < 2) continue;
+    const service = infrastructure(address)?.name || null;
+    groups.push({ address, service, batch, payments: [...recipients.values()] });
+  }
+  groups.sort((a, b) =>
+    Number(a.service !== null) - Number(b.service !== null) ||
+    b.payments.length - a.payments.length ||
+    a.address.localeCompare(b.address));
+  return { groups, total: targets.length, checked: verified.size, limited, missing, failed };
 }
 
 export function previousBuy(frames, index, group) {

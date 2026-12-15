@@ -246,3 +246,54 @@ test('production health redacts credentials and browser RPC overrides are reject
     assert.doesNotMatch(response.body.toString(), /secret-path|api-key|private-test/);
   }
 });
+
+test('hosted replay scans validate before RPC, expose job progress, and limit expensive starts', async t => {
+  const holders = ['A', 'B'].map(s => ({ address: '1'.repeat(31) + s, before: 1700000100 }));
+  const start = (changes = {}) => send('/api/replay/funding', {
+    method: 'POST', body: JSON.stringify({ mint, holders, ...changes }),
+    headers: { 'x-forwarded-for': '192.0.2.3' },
+  });
+  const job = async id => JSON.parse((await send('/api/job/' + id)).body);
+  async function finish(id) {
+    for (let i = 0; i < 100; i++) {
+      const current = await job(id);
+      if (current.status !== 'running') return current;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('The scan did not settle');
+  }
+  let calls = 0;
+  const gate = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    await gate.promise;
+    if (calls <= 2) return Response.json({ error: { code: -32601, message: 'private-test-key' } });
+    return Response.json({ result: { data: [] } });
+  });
+  assert.equal((await start({ holders: [holders[0], holders[0]] })).status, 400);
+  assert.equal((await start({ rpcUrl: 'https://example.invalid' })).status, 403);
+  assert.equal(calls, 0);
+  const first = await start();
+  assert.equal(first.status, 200);
+  const { jobId } = JSON.parse(first.body);
+  try {
+    assert.deepEqual((await job(jobId)).progress, { phase: 'history', checked: 0, total: 2 });
+    assert.equal((await start()).status, 429);
+  } finally {
+    gate.resolve();
+  }
+  const failed = await finish(jobId);
+  assert.equal(failed.status, 'error');
+  assert.match(failed.error, /Helius/);
+  assert.doesNotMatch(JSON.stringify(failed), /private-test|secret-path|api-key/);
+  for (let i = 0; i < 2; i++) {
+    const done = await finish(JSON.parse((await start()).body).jobId);
+    assert.equal(done.status, 'done');
+    assert.deepEqual(done.progress, { phase: 'receipts', checked: 0, total: 0 });
+    assert.deepEqual(done.result, {
+      holders: holders.map(h => ({ ...h, checked: true, limited: false })), payments: [], partial: false,
+    });
+  }
+  assert.equal(calls, 4);
+  assert.equal((await start()).status, 429);
+});

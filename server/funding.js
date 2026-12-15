@@ -12,6 +12,8 @@ const HISTORY = 64;
 const parsed = { commitment: 'finalized', encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 };
 const validSlot = n => Number.isSafeInteger(n) && n > 0;
 
+export { NATIVE_SOL, MIN_LAMPORTS, PAGE, parsed, payment, transferRows };
+
 export class FundingError extends Error {
   constructor(status, message) {
     super(message);

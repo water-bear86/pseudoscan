@@ -31,9 +31,11 @@ function position(address, stretch) {
 }
 
 // The synthetic market hub is not an account. Only swaps animate a token leg.
-export function tradeGraph(view, mint, symbol, stretch = 1) {
+export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
   const root = 'market:' + mint;
   const holdings = view.mode === 'holdings';
+  const showingFunds = holdings && funders !== null;
+  const recipients = new Set(funders?.flatMap((group) => group.payments.map((p) => p.to)));
   const nodes = [{
     id: root, address: mint, name: symbol, kind: 'wallet', layer: 0,
     degree: view.nodes.length, tradeCurrent: true,
@@ -56,23 +58,46 @@ export function tradeGraph(view, mint, symbol, stretch = 1) {
       kind: 'wallet',
       side: idlePin ? 'link' : dir,
       layer: Math.sign(point[0]),
-      parent: root,
+      parent: showingFunds ? undefined : root,
       degree: idlePin ? 0 : 1,
       tradeRank: rank,
-      tradeCurrent: active || (holdings && rank > 0 && rank <= 8),
+      tradeCurrent: showingFunds ? recipients.has(address) : active || (holdings && rank > 0 && rank <= 8),
+      subdued: showingFunds && !recipients.has(address),
       tradePosition: point,
       tradeSize: idlePin ? 20 : size,
       tradeColor: idlePin ? '#a5b4c4' : active ? (buy ? '#59ffda' : '#ffb567') : (buy ? '#2baf99' : '#c17e48'),
       metricLabel: holdings ? positionLabel(node) : idlePin ? 'No swaps in 60s'
         : (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' / 60s',
     });
-    if (!idlePin) {
+    if (!idlePin && !showingFunds) {
       links.push({
         source: buy ? root : address,
         target: buy ? address : root,
         dir,
         passive: holdings && !active,
       });
+    }
+  }
+  // In funding mode, only verified payer → recipient transfers get lines.
+  // Keep one node per address, including a source which is itself a holder.
+  if (showingFunds) {
+    for (const { address, payments } of funders) {
+      let source = nodes.find((n) => n.id === address);
+      if (!source) {
+        const point = position(address, stretch);
+        source = {
+          id: address, ...identity(address), kind: 'wallet', side: 'link',
+          layer: Math.sign(point[0]), tradePosition: point, tradeSize: 70, tradeColor: '#ce9bff',
+        };
+        nodes.push(source);
+      }
+      source.fundingSource = true;
+      source.subdued = false;
+      source.tradeCurrent = true;
+      source.degree = payments.length;
+      source.metricLabel = 'Paid ' + payments.length + ' holders';
+      for (const { to } of payments)
+        links.push({ source: address, target: to, dir: 'link', funding: true });
     }
   }
   // Never imply a route from one trader to another.

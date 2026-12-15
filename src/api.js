@@ -12,8 +12,8 @@ export async function post(path, body, signal) {
   return r.json();
 }
 
-export async function getJob(id) {
-  const r = await fetch(`/api/job/${id}`);
+export async function getJob(id, signal) {
+  const r = await fetch(`/api/job/${id}`, { signal });
   if (!r.ok) throw new Error('job fetch failed');
   return r.json();
 }
@@ -69,15 +69,19 @@ export async function resolveName(name) {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runJob(endpoint, body, onProgress) {
-  const { jobId } = await post(endpoint, body);
+export async function runJob(endpoint, body, onProgress, signal) {
+  const { jobId } = await post(endpoint, body, signal);
   while (true) {
     await sleep(600);
-    const j = await getJob(jobId);
+    const j = await getJob(jobId, signal);
     if (onProgress && j.progress) onProgress(j.progress);
     if (j.status === 'done') return j.result;
     if (j.status === 'error') throw new Error(j.error || 'job failed');
   }
+}
+
+export function getReplayFunding(mint, holders, onProgress, signal) {
+  return runJob('/api/replay/funding', { mint, holders }, onProgress, signal);
 }
 
 export async function getCreator(address, signal) {

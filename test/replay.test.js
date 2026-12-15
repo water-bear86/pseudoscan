@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createReplayService, normalizeTrade, selectPools } from '../server/replay.js';
-import { atTime, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline } from '../src/replay/model.js';
+import { infrastructure, RAY_V4 } from '../src/market.js';
+import {
+  atTime, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline,
+} from '../src/replay/model.js';
 import { tradeGraph } from '../src/replay/scene.js';
 import { layout, routeIds } from '../src/flight/scene.js';
 
@@ -297,6 +300,120 @@ test('Top 100 breaks ties by address and keeps the selected rank outside the cut
   const isolated = holdingsSnapshot(frames, positions, 0, new Set([last, wallets[100]]), last);
   assert.deepEqual(isolated.nodes.map((n) => n.rank), [1, 2]);
   assert.equal(isolated.nodes[1].address, last);
+});
+
+test('Funding targets include the ranked top 100, excluding extra pins and Activity', () => {
+  const wallets = Array.from({ length: 101 }, (_, i) => String(i).padStart(3, '0'));
+  const { frames, positions, firstBuys } = timeline(wallets.map((id) => row(10, id, 'buy', 1)));
+  const pinned = holdingsSnapshot(frames, positions, 0, null, wallets[100]);
+  assert.deepEqual(fundingTargets(pinned, firstBuys),
+    wallets.slice(0, 100).map((address) => ({ address, before: 10 })));
+  assert.deepEqual(fundingTargets(snapshot(frames, 0), firstBuys), []);
+});
+
+const checkedHolder = ({ address, before }) => ({ address, before, checked: true, limited: false });
+const payment = (from, to, blockTime = 5) =>
+  ({ from, to, blockTime, signature, slot: blockTime * 2, lamports: 1_000_000, batchSize: 1 });
+
+test('Funding follows first loaded buys across exits, re-entry, rewind and isolated groups', () => {
+  const { frames, positions, firstBuys } = timeline([
+    row(8, a, 'sell', 1), row(10, a, 'buy', 1), row(20, b, 'buy', 2),
+    row(30, a, 'sell', 1), row(40, a, 'buy', 1), row(40, c, 'buy', 1),
+  ]);
+  const targets = (index, group) =>
+    fundingTargets(holdingsSnapshot(frames, positions, index, group, a), firstBuys);
+  assert.deepEqual(targets(0), []);
+  assert.deepEqual(targets(2), [{ address: a, before: 10 }, { address: b, before: 20 }]);
+  assert.deepEqual(fundingSnapshot(targets(2), null),
+    { groups: [], total: 2, checked: 0, limited: 0, missing: 2, failed: 0 });
+  const report = {
+    holders: targets(2).map(checkedHolder),
+    payments: [payment(d, a), payment(d, b, 15)],
+    partial: false,
+  };
+  const project = (index, group) => fundingSnapshot(targets(index, group), report);
+  assert.equal(project(4).missing, 1);
+  assert.equal(project(4).groups.length, 1);
+  const isolated = groupAt(frames, { time: 40, side: 'buy' });
+  assert.deepEqual(project(4, isolated),
+    { groups: [], total: 2, checked: 1, limited: 0, missing: 1, failed: 0 });
+  assert.deepEqual(project(3).groups, []);
+  assert.deepEqual(project(2).groups[0].payments, report.payments);
+  assert.deepEqual(project(1).groups, []);
+});
+
+test('Funding excludes stale cutoffs, unchecked histories, self payments and late transfers', () => {
+  const targets = [a, b, c, d].map((address) => ({ address, before: 10 }));
+  const holders = targets.map(checkedHolder);
+  holders[0].limited = true;
+  holders[2].checked = false;
+  holders[3].before = 11;
+  const report = {
+    holders, partial: true,
+    payments: [
+      payment(other, a), payment(other, c), payment(other, d),
+      payment(other, b, 10), payment(other, b, 11), payment(other, b, null),
+      payment(a, a), payment(a, b), payment(a, b, 6),
+    ],
+  };
+  assert.deepEqual(fundingSnapshot(targets, report),
+    { groups: [], total: 4, checked: 2, limited: 1, missing: 1, failed: 1 });
+});
+
+test('Funding keeps the latest payment per sender and holder, with labelled services last', () => {
+  const targets = [a, b, c].map((address) => ({ address, before: 10 }));
+  const latest = { ...payment(d, a, 8), slot: 17 };
+  const report = {
+    holders: targets.map(checkedHolder), partial: false,
+    payments: [
+      ...[a, b, c].map((id) => payment(RAY_V4, id)),
+      payment(other, a), payment(other, c), payment(mint, a), payment(mint, b),
+      latest, payment(d, a, 8), { ...payment(d, a), batchSize: 4 }, payment(d, b), payment(d, c),
+    ],
+  };
+  const { groups } = fundingSnapshot(targets, report);
+  assert.deepEqual(groups.map((group) => group.address), [d, mint, other, RAY_V4]);
+  assert.deepEqual(groups[0], {
+    address: d, service: null, batch: true, payments: [latest, payment(d, b), payment(d, c)],
+  });
+  assert.equal(groups[3].service, 'Raydium V4 authority');
+  assert.equal(groups[3].batch, false);
+});
+
+test('Replay recognizes exact service addresses even without a local brand icon', () => {
+  const exchange = '5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9';
+  const solver = 'F7p3dFrjRTbtRp8FRF6qHLomXbKRBzpvBLjtQcfcgmNe';
+  assert.equal(infrastructure(exchange).brand, 'binance');
+  assert.equal(infrastructure(solver).name, 'Relay: Solver');
+  assert.equal(infrastructure(solver).brand, null);
+  assert.equal(infrastructure(solver.slice(0, -1) + '1'), null);
+  const targets = [a, b].map(address => ({ address, before: 10 }));
+  const { groups } = fundingSnapshot(targets, {
+    holders: targets.map(checkedHolder),
+    payments: [payment(solver, a), payment(solver, b)],
+  });
+  assert.equal(groups[0].service, 'Relay: Solver');
+});
+
+test('Shared funders keep wallet coordinates and show only receipt-backed links', () => {
+  const { frames, positions } = timeline([a, b, c].map((id) => row(15, id, 'buy', 1, 4)));
+  const view = holdingsSnapshot(frames, positions, 0);
+  const normal = tradeGraph(view, mint, 'TKN', 1.7);
+  const sources = [
+    { address: d, payments: [payment(d, a), payment(d, b)] },
+    { address: b, payments: [payment(b, a), payment(b, c)] },
+  ];
+  const graph = tradeGraph(view, mint, 'TKN', 1.7, sources);
+  const locations = layout(graph, 0.72);
+  for (const [id, p] of layout(normal, 0.72)) assert.deepEqual(locations.get(id), p);
+  assert.equal(graph.nodes.length, normal.nodes.length + 1);
+  assert.deepEqual(graph.nodes.filter(n => n.fundingSource).map(n => n.id), [b, d]);
+  assert.deepEqual(graph.links.map(l => [l.source, l.target]), [[d, a], [d, b], [b, a], [b, c]]);
+  assert.ok(graph.links.every(l => l.funding && l.dir === 'link'));
+  assert.deepEqual(routeIds(graph), [graph.root]);
+  // Empty scan results must not draw market spokes as if they were evidence.
+  assert.deepEqual(tradeGraph(view, mint, 'TKN', 1.7, []).links, []);
+  assert.ok(!tradeGraph(snapshot(frames, 0), mint, 'TKN', 1.7, sources).links.some(l => l.funding));
 });
 
 test('3D Replay fixes each wallet in place across partial sales and view changes', () => {

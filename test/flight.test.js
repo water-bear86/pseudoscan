@@ -471,7 +471,10 @@ test('full saved graph distinguishes exchange and program accounts and retains i
   );
   assert.equal(model.root, sample[2].address);
   assert.equal(model.nodes[0].name, 'Binance 3');
-  assert.equal(model.nodes.filter((n) => n.source === 'Solscan').length, 3);
+  assert.deepEqual(model.nodes.filter((n) => n.source === 'Solscan').map(n => n.name).sort(), [
+    'Binance 3', 'Binance Cold Wallet', 'Binance Hot Wallet',
+    'Coinbase Hot Wallet 4 (4NyK1)', 'Coinbase Hot Wallet 4 (DPqso)',
+  ]);
   assert.equal(model.nodes.filter((n) => n.source === 'Program owner').length, 7);
   assert.equal(model.nodes.length, 128);
 });

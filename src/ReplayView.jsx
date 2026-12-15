@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getReplay } from './api.js';
+import { getReplay, getReplayFunding } from './api.js';
 import { short } from './util.js';
-import { atTime, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline } from './replay/model.js';
+import { atTime, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline } from './replay/model.js';
 import { createScene } from './flight/scene.js';
 import { positionLabel, tokens, tradeGraph } from './replay/scene.js';
 import './flight/flight.css';
@@ -93,7 +93,172 @@ function walletMetric(view, node) {
   return node.side ? 'Last ' + node.side + ' · ' + dollars(node.usd) + ' in 60s' : 'No swaps in 60s';
 }
 
-function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades }) {
+const sol = new Intl.NumberFormat('en-US', { maximumFractionDigits: 9 });
+const MAX_SOURCES = 5;
+
+function useSharedFunding(mint, view, firstBuys, memory) {
+  const [open, setOpen] = useState(memory.current.fundingOpen || false);
+  const [source, setSource] = useState(memory.current.source || null);
+  const [report, setReport] = useState(memory.current.report || null);
+  useEffect(() => {
+    Object.assign(memory.current, { fundingOpen: open && !!report, source, report });
+  }, [memory, open, source, report]);
+  const [progress, setProgress] = useState(null);
+  const [error, setError] = useState('');
+  const request = useRef(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const active = open && view.mode === 'holdings';
+  const targets = useMemo(() => fundingTargets(view, firstBuys), [view, firstBuys]);
+  const snapshot = useMemo(() => fundingSnapshot(targets, report), [targets, report]);
+  const focused = snapshot.groups.find((g) => g.address === source);
+  const shown = useMemo(() => {
+    if (!active) return null;
+    if (focused) return [focused];
+    return snapshot.groups.filter((g) => !g.service).slice(0, MAX_SOURCES);
+  }, [active, snapshot, focused]);
+
+  // Scan the cohort at click time. A seek only filters the evidence already
+  // collected, so playing or loading history cannot schedule more RPC work.
+  async function scan() {
+    if (request.current || targets.length < 2) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setError('');
+    setProgress({ phase: 'history', checked: 0, total: targets.length });
+    try {
+      const result = await getReplayFunding(mint, targets, setProgress, controller.signal);
+      if (!controller.signal.aborted) setReport(result);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e.message || 'Funding scan unavailable.');
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setProgress(null);
+    }
+  }
+  function toggle() {
+    setOpen(!open);
+    if (!open && !report && !error) scan();
+  }
+  return { active, toggle, snapshot, progress, error, scan, shown, focused, setSource, report };
+}
+
+function FundingPanel({ funding, panel, onInspect, onSelect, onClose, onWallet, onTrace }) {
+  const { snapshot, progress, error, scan, focused, report } = funding;
+  const { groups, checked, total, limited, missing, failed } = snapshot;
+  const direct = groups.filter((g) => !g.service);
+  const services = groups.filter((g) => g.service);
+  const retry = !!error || failed > 0 || missing > 0;
+  const sourceRow = (g) => (
+    <button className="rp-source" key={g.address} title={g.address} data-shown={funding.shown.includes(g)}
+      onClick={() => onInspect(g.address)}>
+      <span>
+        {g.service || <code>{short(g.address)}</code>}
+        {g.batch && <small>Batch payout</small>}
+      </span>
+      <span>{g.payments.length} holders ›</span>
+    </button>
+  );
+  return (
+    <aside className="rp-tape rp-funding" ref={panel} aria-label="Shared funding evidence">
+      <div className="rp-tapehead">
+        <h2>Shared funders</h2>
+        <button aria-label="Close shared funders" onClick={onClose}>✕</button>
+      </div>
+      {progress ? (
+        <div className="rp-scan" role="status">
+          <span>{progress.phase === 'receipts' ? 'Verifying receipts' : 'Checking wallets'}</span>
+          <code>{progress.checked} / {progress.total}</code>
+          <progress aria-label="Funding scan" value={progress.checked} max={progress.total || 1} />
+        </div>
+      ) : (
+        <div className="rp-scan">
+          <span>{checked} of {total} wallets checked</span>
+          {total >= 2 && retry && (
+            <button onClick={scan}>{missing && !error ? 'Scan current' : 'Retry'}</button>
+          )}
+        </div>
+      )}
+      <div className="rp-rows" key={focused?.address || 'overview'}>
+        {error && <p role="alert">{error}</p>}
+        {report && (
+          <div className="rp-coverage">
+            {failed > 0 && <span>{failed} unavailable</span>}
+            {missing > 0 && <span>{missing} unchecked</span>}
+            {limited > 0 && <span>{limited} partial checks</span>}
+          </div>
+        )}
+        <details className="rp-method">
+          <summary>How funding is checked</summary>
+          Up to 40 incoming transfers per wallet, before its first loaded buy.
+          Only signed direct payments of at least 0.001 SOL count.
+          Partial checks mean history or receipts were capped or unavailable.
+          The scan checks up to 120 receipts, prioritizing recent, larger payments to distinct holders.
+        </details>
+        {focused ? (
+          <>
+            <div className="rp-origin">
+              <button onClick={() => onInspect(null)}>‹ All sources</button>
+              <strong>{focused.service || 'Unlabelled sender'}</strong>
+              <code>{focused.address}</code>
+              <a href={'https://solscan.io/account/' + focused.address} target="_blank" rel="noreferrer">
+                View on Solscan ↗
+              </a>
+              <button onClick={() => onWallet(focused.address)}>Explore wallet ↗</button>
+              {focused.batch && <small>Includes a multi-recipient payment.</small>}
+              {focused.service && <small>Service customers may be unrelated.</small>}
+            </div>
+            <div className="rp-payment-label">Latest verified payment per holder · UTC</div>
+            {focused.payments.map((payment) => (
+              <div className="rp-payment" key={payment.to}>
+                <button title={payment.to} onClick={() => onSelect(payment.to)}>
+                  <code>{short(payment.to)}</code>
+                  <time>{date(payment.blockTime)} {clock(payment.blockTime)}</time>
+                </button>
+                <button className="rp-receipt" title={payment.signature}
+                  aria-label={'Trace funding transaction ' + payment.signature}
+                  onClick={() => onTrace(payment.signature)}>
+                  <code>{sol.format(Number(payment.lamports) / 1e9)} SOL</code>
+                  <span>Receipt ↗</span>
+                </button>
+              </div>
+            ))}
+          </>
+        ) : (
+          <>
+            {total < 2 ? <p>Move to a second with at least two open positions.</p>
+              : report && !groups.length && !progress && checked > 0 && (
+                <p>No shared sender verified among the wallets checked at this second.</p>
+              )}
+            {!!groups.length && (
+              <p className="rp-caution">
+                {direct.length} unlabelled · {services.length} known services<br />
+                A shared sender doesn’t prove common ownership or what paid for a buy.
+              </p>
+            )}
+            {direct.length > 0 && (
+              <>
+                <div className="rp-payment-label">
+                  {direct.length > MAX_SOURCES ? 'Showing first ' + MAX_SOURCES + ' of ' : ''}{direct.length}
+                  {direct.length === 1 ? ' source' : ' sources'} · Select for receipts
+                </div>
+                {direct.map(sourceRow)}
+              </>
+            )}
+            {services.length > 0 && (
+              <>
+                <div className="rp-payment-label">Known services · hidden on graph</div>
+                {services.map(sourceRow)}
+              </>
+            )}
+          </>
+        )}
+        {progress && !report && <p>Looking for direct SOL payments before each wallet’s first loaded buy.</p>}
+      </div>
+    </aside>
+  );
+}
+
+function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades, funding, onToggle, onPanel }) {
   const holdings = view.mode === 'holdings';
   const host = useRef(null);
   const scene = useRef(null);
@@ -105,7 +270,9 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades 
   const [spread, setSpread] = useState(0.72);
   const [failed, setFailed] = useState(false);
   const [stretch, setStretch] = useState(1);
-  const model = useMemo(() => tradeGraph(view, mint, symbol, stretch), [view, mint, symbol, stretch]);
+  const { shown, active, focused, progress, snapshot } = funding;
+  const model = useMemo(() => tradeGraph(view, mint, symbol, stretch, shown),
+    [view, mint, symbol, stretch, shown]);
   useEffect(() => {
     // Give the two arms more room on wide screens without altering camera zoom.
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
@@ -141,10 +308,12 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades 
   useEffect(() => {
     scene.current?.build(model, emptyBranches, spread);
   }, [model, spread, failed]);
+  const focus = active && focused ? focused.address : selected;
   useEffect(() => {
-    scene.current?.set({ orbit, labels, focus: selected });
-  }, [orbit, labels, selected, failed]);
-  const node = view.nodes.find((n) => n.address === (hover || selected));
+    scene.current?.set({ orbit, labels, focus });
+  }, [orbit, labels, focus, failed]);
+  const node = view.nodes.find((n) => n.address === (hover || focus));
+  const source = shown?.find((g) => g.address === (hover || focus));
   return (
     <div className="rp-orbit">
       <div className="map-sky" />
@@ -162,9 +331,21 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades 
           e.preventDefault();
         }}
       />
-      <div className="rp-modes" role="group" aria-label="Replay view">
-        <button aria-pressed={holdings} onClick={() => onMode('holdings')}>Holdings</button>
-        <button aria-pressed={!holdings} onClick={() => onMode('activity')}>Activity</button>
+      <div className="rp-tools">
+        <div className="rp-modes" role="group" aria-label="Replay view">
+          <button aria-pressed={holdings} onClick={() => onMode('holdings')}>Holdings</button>
+          <button aria-pressed={!holdings} onClick={() => onMode('activity')}>Activity</button>
+        </div>
+        {holdings && (
+          <button className="rp-funder-toggle" aria-pressed={active} onClick={onToggle}
+            title="Check which visible holders received SOL from the same sender before buying">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M10 6v4m-6 4v-2q0-2 2-2h8q2 0 2 2v2" />
+              <circle cx="10" cy="4" r="2.5" /><circle cx="4" cy="16" r="2.5" /><circle cx="16" cy="16" r="2.5" />
+            </svg>
+            Shared funders
+          </button>
+        )}
       </div>
       {failed ? (
         <div className="rp-fallback" role="status">
@@ -195,7 +376,15 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, onTrades 
           </button>
         </div>
       )}
-      {!failed && node && (
+      {active && (
+        <button className="rp-funding-mobile" onClick={onPanel}>
+          {progress ? (progress.phase === 'receipts' ? 'Receipts ' : 'Wallets ') + progress.checked + '/' + progress.total
+            : funding.error ? 'Scan unavailable' : focused ? short(focused.address) + ' · Receipts'
+              : snapshot.groups.length + ' shared ' + (snapshot.groups.length === 1 ? 'source' : 'sources')}
+          {' ↓'}
+        </button>
+      )}
+      {!failed && !source && node && (
         <div className="rp-tip">
           <code>{short(node.address)}</code>
           <span className={node.side}>{walletMetric(view, node)}</span>
@@ -330,7 +519,7 @@ function TradeList({ panel, view, rows, selected, onSelect, onTrace, onWallet, f
   );
 }
 export default function ReplayView({ data, memory, onData, onWallet, onTrace }) {
-  const { frames, peak, positions } = useMemo(() => timeline(data.trades), [data]);
+  const { frames, peak, positions, firstBuys } = useMemo(() => timeline(data.trades), [data]);
   const [mode, setMode] = useState(memory.current.mode || 'holdings');
   const holdings = mode === 'holdings';
   const [time, setTime] = useState(() => memory.current.at || frames[peak].time);
@@ -354,13 +543,15 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
       : snapshot(frames, index, members, selected),
     [holdings, frames, positions, index, members, selected],
   );
+  const funding = useSharedFunding(data.mint, view, firstBuys, memory);
+  const fundingPanel = useRef(null);
   const walletRows = useMemo(
     () => (selected ? data.trades.filter((t) => t.address === selected).reverse() : null),
     [data, selected],
   );
 
   useEffect(() => {
-    memory.current = { at: time, selected, group, mode };
+    Object.assign(memory.current, { at: time, selected, group, mode });
   }, [time, selected, group, mode, memory]);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -391,6 +582,27 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   function select(address) {
     setDirection(0);
     setWallet(address);
+  }
+  function toggleFunding() {
+    if (!funding.active) setDirection(0);
+    funding.toggle();
+  }
+  function inspectSource(address) {
+    setDirection(0);
+    funding.setSource(address);
+    if (address && matchMedia('(max-width:820px)').matches)
+      fundingPanel.current?.scrollIntoView({ block: 'nearest' });
+  }
+  function openHolder(address) {
+    if (funding.active) funding.toggle();
+    select(address);
+  }
+  function selectNode(address) {
+    if (funding.active && (!address || funding.shown.some((source) => source.address === address))) {
+      inspectSource(address);
+      return;
+    }
+    openHolder(address);
   }
   function isolate(side) {
     select(null);
@@ -509,14 +721,21 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
           mint={data.mint}
           symbol={data.symbol}
           selected={selected}
-          onSelect={select}
+          onSelect={selectNode}
           onMode={setMode}
+          funding={funding}
+          onToggle={toggleFunding}
+          onPanel={() => fundingPanel.current?.scrollIntoView({ block: 'nearest' })}
           onTrades={() => tradePanel.current?.scrollIntoView({ block: 'nearest' })}
         />
         <div className="rp-key">
+          {funding.active ? (
+            <span className="rp-lines">◆ Direct SOL payments</span>
+          ) : (
           <span>
             <b className="buy">● Buy</b> <b className="sell">● Sell</b><span className="rp-last"> · last side</span>
           </span>
+          )}
           <span title={holdings
             ? 'Top 100 open positions from loaded swaps. Opening balances and transfers are excluded. Bright dots traded this second.'
             : 'Total USD traded in the last 60 seconds. Bright dots traded this second.'}>
@@ -551,7 +770,10 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
           )}
         </div>
       </div>
-      {holdings && !selected ? (
+      {funding.active ? (
+        <FundingPanel funding={funding} panel={fundingPanel} onInspect={inspectSource}
+          onClose={toggleFunding} onSelect={openHolder} onWallet={onWallet} onTrace={onTrace} />
+      ) : holdings && !selected ? (
         <HolderList view={view} frame={frame} onSelect={select} grouped={!!members} />
       ) : (
         <TradeList

@@ -415,10 +415,10 @@ export function createScene(el, handlers) {
       const routeEdge = !possible && routeSet.has(edge.source) && routeSet.has(edge.target);
       const tint = tracing
         ? traceColor(edge.target === model.root, possible)
-        : colorOf({ side: edge.dir || 'out' });
+        : edge.funding ? '#cd9cff' : colorOf({ side: edge.dir || 'out' });
       const quality = model.links.length > 400 ? 20 : 44;
       const light = Math.min(brightness.get(edge.source), brightness.get(edge.target));
-      const weight = possible
+      const weight = edge.funding ? 0.95 : possible
         ? 0.94 * light
         : routeEdge
           ? 0.85
@@ -592,6 +592,14 @@ export function createScene(el, handlers) {
         tags.append(marker);
         continue;
       }
+      if (n.fundingSource && !n.brand) {
+        const marker = document.createElement('div');
+        marker.className = 'map-mark funder';
+        marker.hidden = true;
+        n.marker = marker;
+        tags.append(marker);
+        continue;
+      }
       const launch = n.creator?.launches?.[0];
       if (!n.brand && !launch) continue;
       const marker = document.createElement('div');
@@ -643,7 +651,7 @@ export function createScene(el, handlers) {
       const dim = state.devs ? !n.creator : state.identities && !n.name && !n.label;
       color
         .set(n.color)
-        .multiplyScalar(dim ? 0.075 : 1)
+        .multiplyScalar(dim ? 0.075 : n.subdued ? 0.095 : 1)
         .toArray(tint.array, i * 3);
     });
     tint.needsUpdate = true;
@@ -703,6 +711,7 @@ export function createScene(el, handlers) {
       // just because the camera crossed their midpoint.
       let priority = 0;
       if (n.active) priority = 10000;
+      else if (n.fundingSource) priority = 4500;
       else if (n.home) priority = 4000;
       else if (n.creator) priority = 3500;
       else if (n.source === 'Solscan') priority = 3000;
@@ -803,6 +812,7 @@ export function createScene(el, handlers) {
       const cls =
         'map-tag' +
         (n.home ? ' home' : '') +
+        (n.fundingSource ? ' funder' : '') +
         (active ? ' hot' : '') +
         (n.hub ? ' hub' : '') +
         (alias ? ' named' : '') +
@@ -860,6 +870,16 @@ export function createScene(el, handlers) {
       }
       const coords = [],
         tints = [];
+      // Funding connections are direct payments, never a route through the market.
+      if (picked && builtModel.tradeReplay) {
+        for (const edge of links) {
+          if (edge.funding && (edge.source === picked || edge.target === picked))
+            drawSegments(edge.curve, false, 44, (a, b) => {
+              coords.push(...a.toArray(), ...b.toArray());
+              tints.push(0.48, 0.35, 0.72, 0.48, 0.35, 0.72);
+            });
+        }
+      }
       // Highlight the first-discovered route, never an inferred ownership link.
       for (let id = picked; parents.get(id); id = parents.get(id)) {
         const edge = edgeFor.get(id + '|' + parents.get(id));

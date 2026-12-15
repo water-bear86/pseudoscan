@@ -1,5 +1,6 @@
 .rp {
   --sell: #ffb567;
+  --fund: #d5b5ff;
   position:absolute;
   inset:0;
   display:grid;
@@ -42,7 +43,18 @@
 .rp-scene .map-tag:not(.hot):not(.home) {background:#06111cdb;box-shadow:0 0 5px 2px #06111ca8;
   border-radius:3px;padding:0 3px;color:#dbe8f2;}
 .rp-scene .map-tag small {color:#bbd0df;}
-.rp-modes {position:absolute;top:9px;left:50%;transform:translateX(-50%);display:flex;gap:2px;
+.rp-tools {position:absolute;top:9px;left:50%;transform:translateX(-50%);display:flex;gap:8px;}
+.rp .rp-funder-toggle {color:var(--fund);gap:7px;font-size:14px;border-color:#514366;background:#181528;}
+.rp .rp-funder-toggle:hover:not(:disabled),.rp .rp-funder-toggle[aria-pressed=true] {
+  border-color:#bc94e7;color:#f2e8ff;background:#392651;}
+.rp .rp-funding-mobile {display:none;}
+.rp-lines {color:var(--fund);}
+.rp-scene .map-mark.funder {border:1.5px solid #deb9ff;background:#241536;
+  box-shadow:0 0 16px #ca89ff99,inset 0 0 9px #cb92ff5c;}
+.rp-scene .map-mark.funder::after {content:'';width:35%;aspect-ratio:1;transform:rotate(45deg);
+  background:#e2c9ff;box-shadow:0 0 9px #e5c4ff;}
+.rp-scene .map-tag.funder small {color:var(--fund);}
+.rp-modes {display:flex;gap:2px;
   padding:3px;border:1px solid #27404b;border-radius:10px;background:#09131fef;}
 .rp-modes button {min-height:29px;border:none;border-radius:6px;background:transparent;color:#a8bacc;}
 .rp-modes button[aria-pressed=true] {background:var(--mint);color:#06201d;}
@@ -107,6 +119,44 @@
 .rp .rp-trace {font:18px system-ui; color:#9eb4c9;}
 .rp-rows p {margin:20px;color:#acc0d5}
 .rp .rp-next {margin:12px auto; display:block;}
+.rp-funding .rp-rows {overscroll-behavior:contain;}
+.rp-funding .rp-rows p {margin:14px 16px;font-size:15px;line-height:1.4;}
+.rp-funding .rp-rows p[role=alert] {color:var(--sell);}
+.rp-scan,.rp-coverage,.rp-payment,.rp-funding .rp-source {display:flex;align-items:center;
+  justify-content:space-between;gap:6px;padding:10px 16px;}
+.rp-scan {background:#181628;color:var(--fund);font-size:14px;flex-wrap:wrap;border-block:1px solid #392c51;}
+.rp-scan progress {width:100%;height:5px;accent-color:var(--fund);}
+.rp-scan button,.rp-origin button {font-size:14px;padding:0 8px;min-height:30px;}
+.rp-scan button {color:var(--fund);border-color:#544268;background:#231f35;}
+.rp-coverage {flex-wrap:wrap;justify-content:start;gap:5px 12px;color:#ffc387;font-size:13px;}
+.rp-coverage:empty {display:none;}
+.rp-payment-label {font-size:13px;line-height:1.4;color:#adc2d5;
+  padding:10px 16px;background:#101b28;border-block:1px solid var(--line);}
+.rp-funding .rp-source {width:100%;border:0;border-radius:0;background:none;border-bottom:1px solid #23303b;
+  min-height:50px;white-space:normal;text-align:left;font-size:14px;}
+.rp-source code,.rp-payment code {font:16px var(--mono);}
+.rp-source span:last-child {color:var(--fund);white-space:nowrap;}
+.rp-source small,.rp-origin small {display:block;color:var(--sell);font-size:13px;}
+.rp-origin {display:grid;gap:9px;padding:14px 16px;}
+.rp-origin code {overflow-wrap:anywhere;user-select:all;font-size:16px;}
+.rp-origin strong {font:17px var(--ui);color:var(--fund);}
+.rp-origin button:first-child {justify-self:start;}
+.rp-origin button:last-of-type {color:var(--mint);}
+.rp-payment {border-bottom:1px solid #243241;padding:6px 12px;flex-wrap:wrap;}
+.rp-payment button {display:grid;justify-items:start;gap:3px;min-height:46px;padding:4px;
+  font:13px var(--ui);color:#adc2d5;background:transparent;border:none;}
+.rp-payment button.rp-receipt {margin-left:auto;justify-items:end;color:var(--fund);}
+.rp-payment time {font:13px var(--mono);}
+.rp-payment code {color:#f3f8ff;}
+.rp-method,.rp-funding .rp-rows p.rp-caution {font-size:13px;color:#afc3d4;line-height:1.4;
+  padding:8px 16px;margin:0;}
+.rp-method summary,.rp-origin a {color:var(--fund);cursor:pointer;font-size:14px;}
+.rp-method[open] summary {margin-bottom:6px;}
+.rp-origin a {width:max-content;}
+.rp-funding .rp-rows p.rp-caution {padding-top:0;padding-bottom:12px;}
+.rp-funding .rp-source[data-shown=true] {box-shadow:inset 2px 0 #bd86ee;background:#20183170;}
+.rp-funding .rp-source:hover:not(:disabled) {background:#302544;}
+.rp-coverage:not(:empty) {padding-bottom:0;}
 .rp-deck {min-width:0;padding:14px 24px 10px;border-top:1px solid var(--line);background:#08111d;}
 .rp-transport {display:flex;align-items:center;gap:6px;}
 .rp-transport button {font:16px system-ui; width:34px; padding:0}
@@ -156,14 +206,24 @@
   .rp-deck {flex:none;}
   .rp-orbit {min-height:275px;}
   .rp-tape:has(.rp-account) {min-height:380px;}
+  .rp-funding {min-height:300px;}
+  .rp-funding .rp-rows {overscroll-behavior:auto;}
+  .rp .rp-funding-mobile {display:flex;color:var(--fund);border-color:#514366;background:#181528f5;
+    position:absolute;bottom:5px;left:50%;transform:translateX(-50%);font-size:13px;}
+  .rp-funding-mobile ~ .rp-tip {display:none;}
   .rp-key {font-size:13px;}
 }
-@media(max-width:640px), (min-width:821px) and (max-width:905px) {
+@media(max-width:770px), (min-width:821px) and (max-width:1040px) {
   .rp-orbit {margin-top:43px;}
-  .rp-modes {top:-36px;}
+  .rp-tools {top:-36px;}
 }
 @media(max-width:559px){
   .rp {top:46px;}
+  .rp-tools {gap:6px;}
+  .rp-modes button,.rp .rp-funder-toggle {padding-inline:8px;font-size:13px;}
+  .rp .rp-funder-toggle {gap:5px;}
+  .rp-lines {font-size:0;}
+  .rp-lines::after {content:'◆ SOL';font-size:12px;}
   .rp-head {padding:9px 12px 0;}
   .rp-title {font-size:17px;gap:9px;max-width:100%}
   .rp-title h1 {max-width:55vw;white-space:nowrap}
@@ -189,6 +249,7 @@
   .rp-transport select {padding-inline:4px;}
 }
 @media(max-width:375px) {
+  .rp-modes button,.rp .rp-funder-toggle {padding-inline:6px;font-size:12px;}
   .rp-controls button.rp-peak {font-size:13px;padding:0 4px}
   .rp-focus {flex-wrap:wrap}
   .rp-title {gap:5px;font-size:15px}

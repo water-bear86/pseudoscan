@@ -10,7 +10,8 @@ export function infrastructure(address) {
   if (address === RAY_V4)
     return { name: 'Raydium V4 authority', source: 'AMM authority', brand: 'raydium', url: RAY_SOURCE };
   const label = identity(address);
-  if (!label.brand && label.source !== 'Program address') return null;
+  if (label.source !== 'Solscan' && label.source !== 'Solscan service' && label.source !== 'Program address')
+    return null;
   return { ...label, url: 'https://solscan.io/account/' + address };
 }
 
