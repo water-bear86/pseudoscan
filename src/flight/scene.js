@@ -154,16 +154,26 @@ function glow(parent, items, shader, order = 1, fly = false) {
   const values = new Float32Array(items.length * 3);
   const colors = new Float32Array(values.length);
   const sizes = new Float32Array(items.length);
+  // One point per wallet. Only Replay needs the active and mixed-trade bits.
+  const trades = shader === tradeBeacon ? new Uint8Array(items.length * 2) : null;
   items.forEach((item, i) => {
     item.p.toArray(values, i * 3);
     new T.Color(item.color).toArray(colors, i * 3);
     sizes[i] = item.size;
+    if (trades) {
+      trades[i * 2] = item.tradeActive && !item.subdued ? 1 : 0;
+      trades[i * 2 + 1] = item.tradeSplit ? 1 : 0;
+    }
   });
   g.setAttribute('position', new T.BufferAttribute(values, 3));
   g.setAttribute('tint', new T.BufferAttribute(colors, 3));
   g.setAttribute('radius', new T.BufferAttribute(sizes, 1));
+  if (trades) g.setAttribute('trade', new T.BufferAttribute(trades, 2));
   const mat = new T.ShaderMaterial({
-    uniforms: { scale: { value: 1 }, intensity: { value: 1 }, overview: { value: 0 } },
+    uniforms: {
+      scale: { value: 1 }, intensity: { value: 1 }, overview: { value: 0 },
+      ...(trades && { burst: { value: 0 }, density: { value: 1 } }),
+    },
     transparent: true,
     depthWrite: false,
     depthTest: false,
@@ -174,11 +184,18 @@ function glow(parent, items, shader, order = 1, fly = false) {
     uniform float scale;
     uniform float overview;
     varying vec3 pigment;
+    ${trades ? 'attribute vec2 trade; uniform float burst, density; varying vec4 market;' : ''}
     void main(){
       vec4 p=modelViewMatrix * vec4(position,1.);
       gl_Position=projectionMatrix*p;
       gl_PointSize=clamp(scale * radius / max(8.,gl_Position.w),1.,460.);
       pigment=tint;
+      ${trades ? `
+      float flare=trade.x*burst;
+      float diameter=max(gl_PointSize, mix(5.,11.,trade.y)*density);
+      gl_PointSize=min(460.,diameter*(1.+.44*flare)+flare*6.*density);
+      market=vec4(trade,flare,gl_PointSize/density);
+      ` : ''}
       ${
         fly
           ? `
@@ -193,6 +210,7 @@ function glow(parent, items, shader, order = 1, fly = false) {
       `
     varying vec3 pigment;
     uniform float intensity;
+    ${trades ? 'varying vec4 market;' : ''}
     void main(){
       vec2 v = gl_PointCoord * 2. - 1.;
       float r=length(v);
@@ -218,6 +236,24 @@ const beacon = `
   float rays = .75*exp(-abs(v.x)*2.1-abs(v.y)*90.)+.36*exp(-abs(v.y)*5.-abs(v.x)*80.);
   vec3 light = pigment*(aura+body+rays)+vec3(.6)*pow(body,3.);
   gl_FragColor=vec4(light, (1.-smoothstep(.74,1.,r))*intensity);`;
+
+// A coloured core, even for a sub-cent buyer. Mixed swaps share one disc
+// with a green left half and orange right half, including during the flare.
+const tradeBeacon = `
+  vec3 colour=sRGBTransferOETF(vec4(pigment,1.)).rgb;
+  if (market.y>.5 && v.x>0.) {
+    vec3 orange=mix(vec3(236.,107.,37.),vec3(255.,133.,52.),market.x)/255.;
+    colour=orange*min(1.,colour.g/mix(.847,1.,market.x));
+  }
+  float flare=market.z;
+  float core=max(.128,mix(1.5,4.,market.y)/market.w);
+  float feather=max(.018,.9/market.w);
+  float body=1.-smoothstep(core-feather,core+feather,r);
+  float aura=(.56+.68*flare)*exp(-5.2*r);
+  float rays=.32*exp(-abs(v.x)*3.-abs(v.y)*78.)+.13*exp(-abs(v.y)*4.-abs(v.x)*85.);
+  float wave=flare*.48*(1.-smoothstep(.01,.075,abs(r-.82+.55*flare)));
+  float alpha=mix(aura+rays+wave,1.,body)*(1.-smoothstep(.76,1.,r));
+  gl_FragColor=vec4(colour*(1.+.15*flare),min(1.,alpha)*intensity);`;
 
 function background(scene) {
   // A fine field of points with real parallax gives even long, sparse hops depth.
@@ -377,6 +413,7 @@ export function createScene(el, handlers) {
   let tagEls = [],
     prev = 0,
     time = 0,
+    tradeStart = -1,
     raf = 0;
   let selection = null,
     tracing = false,
@@ -420,6 +457,8 @@ export function createScene(el, handlers) {
     if (sameGraph && sameMode) return;
     if (!adjustable) group.scale.setScalar(1);
     else if (!sameMode || model.root !== builtModel?.root) spreadScale(target, group.scale);
+    if (model.tradeReplay && (model.root !== builtModel?.root || model.tradeTime !== builtModel?.tradeTime))
+      tradeStart = time;
     builtModel = model;
     builtExpanded = expanded;
     buyerProjection = null;
@@ -437,7 +476,7 @@ export function createScene(el, handlers) {
     const root = places.get(model.root);
     const previousMin = min,
       previousMax = max;
-    // Replay keeps both arms pannable even when a filter empties one side.
+    // Preserve the pan range even when a Replay filter empties the graph.
     min = model.tradeReplay ? -1 : 0;
     max = model.tradeReplay ? 1 : 0;
     parents = new Map();
@@ -493,7 +532,7 @@ export function createScene(el, handlers) {
       const routeEdge = !possible && routeSet.has(edge.source) && routeSet.has(edge.target);
       const tint = tracing
         ? traceColor(edge.target === model.root, possible)
-        : edge.funding ? '#cd9cff' : colorOf({ side: edge.dir || 'out' });
+        : edge.funding ? '#cd9cff' : edge.tradeColor ?? colorOf({ side: edge.dir || 'out' });
       const quality = model.links.length > 400 ? 20 : 44;
       const light = Math.min(brightness.get(edge.source), brightness.get(edge.target));
       const weight = edge.funding ? 0.95 : possible
@@ -547,8 +586,22 @@ export function createScene(el, handlers) {
     selection = undefined;
     lines = lineSet(group, segments, colors, 0.7);
     spine = lineSet(group, bright, glints, 0.95);
-    // Range rings and tick marks are anchored to the queried wallet.
-    if (root) {
+    if (root && model.tradeReplay) {
+      // Chronology uses the same depth/spread transform as its wallets.
+      segments.length = colors.length = 0;
+      for (const [rx, ry] of [[22, 22], ...(model.tradeRings || [])]) {
+        const first = new T.Vector3(root.x + rx, root.y, root.z);
+        const next = new T.Vector3();
+        for (let i = 1; i <= 192; i++) {
+          const angle = i * Math.PI / 96;
+          next.set(root.x + rx * Math.cos(angle), root.y + ry * Math.sin(angle), root.z);
+          add(first, next, teal, rx === 22 ? 0.47 : 0.18);
+          first.copy(next);
+        }
+      }
+      rangeLines = lineSet(group, segments, colors, 0.7);
+    } else if (root) {
+      // Range rings and tick marks are anchored to the queried wallet.
       segments.length = colors.length = 0;
       const range = [23, 34, 60, 96, 145];
       for (const r of range) {
@@ -583,8 +636,8 @@ export function createScene(el, handlers) {
       }
     }
     devLinks = devSegments.length ? lineSet(group, devSegments, devColors, 1) : null;
-    sprites = glow(group, points, beacon, 3);
-    if (root && !model.buyers) {
+    sprites = glow(group, points, model.tradeReplay ? tradeBeacon : beacon, 3);
+    if (root && !model.tradeReplay) {
       const clouds = [];
       for (let i = 0; i < 2450; i++) {
         const angle = rand() * 2 * Math.PI,
@@ -827,6 +880,7 @@ export function createScene(el, handlers) {
     }
     candidates.sort((a, b) => b.priority - a.priority);
     const shown = [];
+    const mint = builtModel.tradeReplay ? points[0] : null;
     visibleTags = shown;
     const overlap = (x, y, w, h) =>
       shown.some((b) => Math.abs(x - b.x) < (b.w + w) / 2 + 4 && Math.abs(y - b.y) < (b.h + h) / 2 + 4);
@@ -859,7 +913,8 @@ export function createScene(el, handlers) {
       if (!active && (!state.labels || (n.marker && !badge) || (state.identities && !alias))) continue;
       const exchange = n.source === 'Solscan';
       const address = n.address || n.id;
-      const sub = n.metricLabel || (alias && ((active && !badge) || n.home || exchange || n.creator) ? short(address) : '');
+      const showAddress = n !== mint && alias && ((active && !badge) || n.home || exchange || n.creator);
+      const sub = n.metricLabel || (showAddress ? short(address) : '');
       const title = alias || short(address);
       const w = Math.min(
         active ? 228 : 162,
@@ -869,7 +924,7 @@ export function createScene(el, handlers) {
       const gap = badge
         ? n.diameter / 2 + (n.creator ? 12 : 6)
         : Math.max(
-            n.home ? 26 : n.hub ? 15 : 10,
+            n === mint ? 12 : n.home ? 26 : n.hub ? 15 : 10,
             ((n.size * height) / Math.max(n.distance, 1)) * 0.092,
           );
       const below = [n.x, n.y + gap + h / 2],
@@ -885,7 +940,7 @@ export function createScene(el, handlers) {
       const ranked = n.tradeRank != null && !active;
       if (ranked) {
         // Prefer the outer edge of the cluster when a label would cover a dot.
-        options.push(n.x < width / 2 ? left : right);
+        options.push(n.x < (mint?.x ?? width / 2) ? left : right);
       }
       // Let adjacent developer labels stack when the phone overview is tight.
       if (compact && badge && n.creator && !n.home)
@@ -902,13 +957,14 @@ export function createScene(el, handlers) {
           (x - w / 2 < (compact ? 57 : 92) || x + w / 2 > width - (compact ? 57 : 92)) &&
           Math.abs(y - height * (width < 560 ? 0.56 : 0.5)) < 64 + h / 2
         ))) &&
+        (!mint?.visible || n === mint || Math.abs(x - mint.x) > w / 2 + 16 || Math.abs(y - mint.y) > h / 2 + 16) &&
         !overlap(x, y, w, h);
       const clearOfDots = ([x, y]) =>
         !points.some((p) => p !== n && p.visible &&
           Math.abs(p.x - x) < w / 2 + 4 && Math.abs(p.y - y) < h / 2 + 4);
       const coord =
-        (ranked && options.find((point) => allowed(point) && clearOfDots(point))) ||
-        ((!ranked || n.tradeRank <= (compact ? 1 : 3)) && options.find(allowed)) ||
+        ((ranked || n === mint) && options.find((point) => allowed(point) && clearOfDots(point))) ||
+        ((!ranked || n.fundingSource) && options.find(allowed)) ||
         (active ? [clamp(n.x, w / 2 + 5, width - w / 2 - 5), clamp(below[1], 20, height - 40)] : null);
       if (!coord) continue;
       const [x, y] = coord;
@@ -963,6 +1019,12 @@ export function createScene(el, handlers) {
       if (obj) obj.material.uniforms.scale.value = size;
     }
     if (core) core.rotation.z = time * 0.012;
+    if (builtModel.tradeReplay) {
+      const uniforms = sprites.material.uniforms;
+      uniforms.density.value = px;
+      if (state.reduced) tradeStart = -1;
+      uniforms.burst.value = 1 - T.MathUtils.smoothstep(time - tradeStart, 0, 0.55);
+    }
     const positions = sparks.geometry.attributes.position;
     const tails = rays.geometry.attributes.position;
     const replay = state.event;
@@ -990,7 +1052,7 @@ export function createScene(el, handlers) {
       for (let id = picked; parents.get(id); id = parents.get(id)) {
         const edge = edgeFor.get(id + '|' + parents.get(id));
         if (!edge) break;
-        const tint = tracing ? new T.Color(edge.tint).toArray() : [0.78, 0.96, 1];
+        const tint = tracing || edge.tradeColor ? new T.Color(edge.tint).toArray() : [0.78, 0.96, 1];
         drawSegments(edge.curve, edge.possible, 52, (a, b) => {
           coords.push(...a.toArray(), ...b.toArray());
           tints.push(...tint, ...tint);
@@ -1004,7 +1066,7 @@ export function createScene(el, handlers) {
       points.find((n) => n.id === picked && (!state.devs || n.creator));
     ring.visible = highlight.visible = !!target;
     if (target) {
-      if (tracing && selection !== picked) {
+      if ((tracing || builtModel.tradeReplay) && selection !== picked) {
         ring.material.color.set(target.possible ? gold : '#ffffff');
         const tint = new T.Color(target.color);
         const attr = highlight.geometry.attributes.tint;
@@ -1016,7 +1078,8 @@ export function createScene(el, handlers) {
       ring.rotateZ(time * 0.45);
       ring.scale.setScalar((ring.position.distanceTo(camera.position) * 28) / height);
       highlight.position.copy(ring.position);
-      highlight.material.uniforms.intensity.value = 0.33;
+      // A single-colour bloom behind a mixed wallet would bias its split.
+      highlight.material.uniforms.intensity.value = target.tradeSplit ? 0 : 0.33;
     }
     if (selection !== picked || (!state.reduced && !builtModel.tradeReplay)) {
       points.forEach((n, i) => {

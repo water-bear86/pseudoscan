@@ -43,10 +43,13 @@ export function timeline(trades) {
   for (const t of trades) {
     let frame = frames.at(-1);
     if (frame?.time !== t.time) {
-      frame = { time: t.time, trades: [], usd: 0, buys: 0, sells: 0 };
+      frame = { time: t.time, trades: [], sides: new Map(), usd: 0, buys: 0, sells: 0 };
       frames.push(frame);
     }
     frame.trades.push(t);
+    // Across pools there is no reliable ordering within a second.
+    const side = frame.sides.get(t.address);
+    frame.sides.set(t.address, side && side !== t.side ? 'both' : t.side);
     frame.usd += t.usd;
     frame.price = t.price;
     if (t.side === 'buy') {
@@ -70,7 +73,6 @@ function applySwap(wallet, amount, side) {
   }
   const units = BigInt(digits) * 10n ** BigInt(wallet.decimals - decimals);
   wallet.units += side === 'buy' ? units : -units;
-  wallet.side = side;
 }
 
 function indexPositions(frames) {
@@ -94,7 +96,7 @@ function indexPositions(frames) {
     for (const wallet of changed) {
       if (wallet.units < 0n) wallet.units = 0n;
       const amount = Number(`${wallet.units}e-${wallet.decimals}`);
-      wallet.history.push({ index, address: wallet.address, amount, side: wallet.side });
+      wallet.history.push({ index, address: wallet.address, amount, side: frame.sides.get(wallet.address) });
       maxPosition = Math.max(maxPosition, amount);
     }
     frame.maxPosition = maxPosition;
@@ -125,12 +127,12 @@ export function snapshot(frames, index, group, selected) {
   const byAddress = new Map();
   let start = index;
   while (start > 0 && frames[start - 1].time > frame.time - 60) start--;
-  // Colour follows the last swap. Size measures turnover.
+  // Colour follows the latest active second. Size measures turnover.
   for (let i = start; i <= index; i++) {
-    for (const { address, side, usd } of frames[i].trades) {
+    for (const { address, usd } of frames[i].trades) {
       if (group && !group.has(address)) continue;
       const value = (byAddress.get(address)?.usd || 0) + usd;
-      byAddress.set(address, { address, side, usd: value, active: i === index });
+      byAddress.set(address, { address, side: frames[i].sides.get(address), usd: value, active: i === index });
     }
   }
   const nodes = [...byAddress.values()].sort(
@@ -142,7 +144,7 @@ export function snapshot(frames, index, group, selected) {
   if (selected && (!group || group.has(selected)) && !byAddress.has(selected)) {
     nodes.push({ address: selected, usd: 0, side: null, active: false, pinned: true });
   }
-  return { mode: 'activity', nodes, count: byAddress.size, trades: frameTrades(frame, group) };
+  return { mode: 'activity', time: frame.time, nodes, count: byAddress.size, trades: frameTrades(frame, group) };
 }
 
 // Buyers measure purchase activity through this second, even after a sale.
@@ -153,19 +155,23 @@ export function buyersSnapshot(frames, index, group, minimum = 0) {
   let usd = 0, buys = 0, excludedUsd = 0;
   for (let i = 0; i <= index; i++) {
     for (const trade of frames[i].trades) {
-      if (trade.side !== 'buy' || (group && !group.has(trade.address))) continue;
+      if (group && !group.has(trade.address)) continue;
       let wallet = wallets.get(trade.address);
       if (!wallet) {
-        wallet = { usd: 0, buys: 0, active: false, below: 0 };
+        if (trade.side !== 'buy') continue;
+        wallet = { usd: 0, buys: 0, below: 0 };
         wallets.set(trade.address, wallet);
       }
+      // The floor filters spend and membership. Every swap still updates the signal.
+      wallet.side = frames[i].sides.get(trade.address);
+      wallet.active = i === index;
+      if (trade.side !== 'buy') continue;
       if (trade.usd < minimum) {
         wallet.below += trade.usd;
         continue;
       }
       wallet.usd += trade.usd;
       wallet.buys++;
-      wallet.active = i === index;
       usd += trade.usd;
       buys++;
       if (wallet.active) trades.push(trade);
@@ -175,11 +181,11 @@ export function buyersSnapshot(frames, index, group, minimum = 0) {
   for (const [address, wallet] of wallets) {
     // Excluded spend belongs only to wallets which disappear from the graph.
     if (!wallet.buys) excludedUsd += wallet.below;
-    else nodes.push({ address, side: 'buy', usd: wallet.usd, buys: wallet.buys, active: wallet.active });
+    else nodes.push({ address, side: wallet.side, usd: wallet.usd, buys: wallet.buys, active: wallet.active });
   }
   nodes.sort((a, b) => b.usd - a.usd);
   trades.sort((a, b) => b.usd - a.usd);
-  return { mode: 'buyers', minimum, nodes, count: nodes.length, total: wallets.size, usd, buys, excludedUsd, trades };
+  return { mode: 'buyers', time: frames[index].time, minimum, nodes, count: nodes.length, total: wallets.size, usd, buys, excludedUsd, trades };
 }
 
 function positionAt(history, index) {
@@ -226,7 +232,7 @@ export function holdingsSnapshot(frames, positions, index, group, selected) {
   if (pin && (pinRank === null || pinRank > HOLDINGS_LIMIT)) {
     nodes.push({ ...node(pin, pinRank), pinned: true });
   }
-  return { mode: 'holdings', nodes, count, maxPosition: frame.maxPosition, trades: frameTrades(frame, group) };
+  return { mode: 'holdings', time: frame.time, nodes, count, maxPosition: frame.maxPosition, trades: frameTrades(frame, group) };
 }
 
 export function fundingTargets(view, firstBuys) {

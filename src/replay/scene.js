@@ -10,28 +10,60 @@ export function positionLabel(node) {
   return '#' + node.rank + ' · ' + tokens(node.amount) + ' tokens';
 }
 
-// Address alone assigns the arm and depth. A swap changes size and colour,
-// never the coordinates, even after leaving and re-entering the top 100.
-function position(address, stretch) {
+const INNER = 46;
+const OUTER = 158;
+const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
+// Compute once for the whole loaded tape. Radius measures first-buy order,
+// never rank by balance or the subset visible after filtering. Golden-angle
+// spacing separates neighbours without suggesting a link between them.
+export function replayLayout(firstBuys) {
+  const arrivals = new Map();
+  const entries = Array.from(firstBuys).sort(([a, ta], [b, tb]) =>
+    ta - tb || (a < b ? -1 : a > b ? 1 : 0));
+  for (let start = 0; start < entries.length;) {
+    const time = entries[start][1];
+    let end = start + 1;
+    while (end < entries.length && entries[end][1] === time) end++;
+    // Ties share a ring. Extremely crowded seconds use a band of rings,
+    // with a deterministic address ordering within the same timestamp.
+    const count = end - start;
+    const bands = Math.ceil(count / 48);
+    for (let i = start; i < end; i++) {
+      const band = (i - start) % bands;
+      const fraction = (start + count * band / bands) / Math.max(1, entries.length - 1);
+      const radius = INNER + (OUTER - INNER) * Math.sqrt(fraction);
+      const angle = i * GOLDEN_ANGLE;
+      const depth = radius * 0.36 * Math.sin(i * 1.73 + 0.5);
+      arrivals.set(entries[i][0], {
+        time, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, z: depth,
+      });
+    }
+    start = end;
+  }
+  return arrivals;
+}
+
+// Sellers with no buy yet in the loaded history, pins and outside funders
+// sit beyond the last ring. Never reveal a future buy while scrubbing back.
+function position(address, arrivals, time, aspect) {
+  const p = arrivals?.get(address);
+  if (p && p.time <= time) return [p.x * aspect, p.y, p.z];
   let seed = 2166136261;
   for (const ch of address) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619);
-  const random = () => {
-    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const sign = random() < 0.5 ? -1 : 1;
-  const radius = 0.25 + 0.75 * Math.sqrt(random());
-  const angle = random() * Math.PI * 2;
-  const length = 62 + random() * 126;
-  return [
-    sign * length * stretch,
-    Math.sin(angle) * radius * 134 + sign * Math.sin(length / 35) * 13,
-    Math.cos(angle) * radius * 105,
-  ];
+  const angle = (seed >>> 0) / 4294967296 * Math.PI * 2;
+  return [Math.cos(angle) * (OUTER + 18) * aspect, Math.sin(angle) * (OUTER + 18), 0];
+}
+
+function tradeColor(side, active, tiny = false) {
+  if (side === 'sell') return active ? '#ff8534' : '#ec6b25';
+  return active ? '#3bff84' : tiny ? '#199856' : '#26d874';
 }
 
 // The synthetic market hub is not an account. Only swaps animate a token leg.
-export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
+export function tradeGraph(view, mint, symbol, stretch = 1, funders = null, arrivals) {
+  const aspect = 1.16 * stretch;
+  const tradeRings = [INNER, 86, 124, OUTER].map(r => [r * aspect, r]);
   const root = 'market:' + mint;
   const holdings = view.mode === 'holdings';
   const showingFunds = holdings && funders !== null;
@@ -46,18 +78,20 @@ export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
   for (const node of view.nodes) {
     const { address, usd, amount, active, side, rank } = node;
     const buy = side === 'buy';
-    const dir = buy ? 'in' : 'out';
-    const point = position(address, stretch);
+    const mixed = side === 'both';
+    const dir = mixed ? 'link' : buy ? 'in' : 'out';
+    const point = position(address, arrivals, view.time, aspect);
     if (buyers) {
       // One point per address. Keep the same log scale as the filter changes,
       // and reserve automatic labels for the largest five buyers.
       nodes.push({
-        id: address, ...identity(address), kind: 'wallet', side: 'in',
+        id: address, ...identity(address), kind: 'wallet', side: dir,
         layer: Math.sign(point[0]), degree: 0, tradePosition: point,
-        tradeCurrent: nodes.length <= 5,
+        tradeRank: nodes.length, tradeCurrent: nodes.length <= 5,
         tradeSize: 11 + 8 * Math.min(6.5, Math.log10(1 + usd * 100)),
-        tradeColor: active ? '#59ffda' : usd < 0.01 ? '#269085' : '#2baf99',
-        metricLabel: (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' bought',
+        tradeColor: tradeColor(side, active, usd < 0.01),
+        tradeActive: active, tradeSplit: mixed,
+        metricLabel: (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' spent',
       });
       continue;
     }
@@ -79,15 +113,16 @@ export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
       subdued: showingFunds && !recipients.has(address),
       tradePosition: point,
       tradeSize: idlePin ? 20 : size,
-      tradeColor: idlePin ? '#a5b4c4' : active ? (buy ? '#59ffda' : '#ffb567') : (buy ? '#2baf99' : '#c17e48'),
+      tradeColor: idlePin ? '#a5b4c4' : tradeColor(side, active),
+      tradeActive: active && !idlePin, tradeSplit: mixed && !idlePin,
       metricLabel: holdings ? positionLabel(node) : idlePin ? 'No swaps in 60s'
         : (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' / 60s',
     });
-    if (!idlePin && !showingFunds) {
+    if (!idlePin && !showingFunds && !mixed) {
       links.push({
         source: buy ? root : address,
         target: buy ? address : root,
-        dir,
+        dir, tradeColor: tradeColor(side, active),
         passive: holdings && !active,
       });
     }
@@ -98,7 +133,7 @@ export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
     for (const { address, payments } of funders) {
       let source = nodes.find((n) => n.id === address);
       if (!source) {
-        const point = position(address, stretch);
+        const point = position(address, arrivals, view.time, aspect);
         source = {
           id: address, ...identity(address), kind: 'wallet', side: 'link',
           layer: Math.sign(point[0]), tradePosition: point, tradeSize: 70, tradeColor: '#ce9bff',
@@ -115,5 +150,5 @@ export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
     }
   }
   // Never imply a route from one trader to another.
-  return { root, nodes, links, path: [root], events: [], tradeReplay: true, buyers };
+  return { root, nodes, links, path: [root], events: [], tradeReplay: true, buyers, tradeTime: view.time, tradeRings };
 }

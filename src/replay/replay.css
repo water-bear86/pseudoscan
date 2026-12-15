@@ -1,5 +1,6 @@
 .rp {
-  --sell: #ffb567;
+  --buy: #51ef94;
+  --sell: #ff974f;
   --fund: #d5b5ff;
   position:absolute;
   inset:0;
@@ -19,8 +20,15 @@
   font:15px var(--ui); white-space:nowrap;
 }
 .rp button:hover:not(:disabled),.rp select:hover {border-color:#51837d; background:#172c37; color:var(--mint)}
-.rp .buy {color:var(--mint)}
+.rp .buy {color:var(--buy)}
 .rp .sell {color:var(--sell)}
+.rp .both {color:#e7f4fa}
+.rp .rp-holder code i.both,.rp-holder .rp-bar.both {
+  background:linear-gradient(90deg,var(--buy) 50%,var(--sell) 50%)
+}
+.rp-trade-key {white-space:nowrap;}
+.rp-trade-key b {font-weight:400;}
+.rp-trade-key b+b {margin-left:6px;}
 .rp .rp-globe {display:flex; flex-direction:column; min-width:0; position:relative;
   background:radial-gradient(ellipse 70% 90% at 22% 50%, #0a524127,transparent 75%),
     radial-gradient(ellipse 68% 84% at 88% 55%, #63340725,transparent 70%),#040914;}
@@ -83,7 +91,7 @@
 .rp-camera .rp-reset {width:32px; padding:0;}
 .rp-fallback {display:flex; flex-direction:column; align-items:center; position:absolute; inset:20% 10%; gap:12px; text-align:center; color:#c5d6e8;}
 .rp-tip {position:absolute; bottom:10px; left:50%; transform:translateX(-50%); pointer-events:none; width:max-content; max-width:95%;
-  border:1px solid #32485b; background:#070f19ec; text-align:center; border-radius:8px; padding:6px 13px; line-height:1.2; box-shadow:0 4px 18px #0006;}
+  border:1px solid #32485b; background:#070f19ec; text-align:center; text-wrap:balance; border-radius:8px; padding:6px 13px; line-height:1.2; box-shadow:0 4px 18px #0006;}
 .rp-tip span {margin-left:8px; font:15px var(--mono)}
 
 .rp-empty {position:absolute; left:5%; bottom:8%; width:90%; text-align:center; pointer-events:none; color:#c5d6e8;}
@@ -111,7 +119,7 @@
 .rp-threshold button {min-width:46px;padding-inline:8px;}
 .rp-threshold button[aria-pressed=true] {color:var(--mint);background:#10312f;border-color:#307363;}
 .rp-key {padding:0 24px 12px; font-size:14px; color:#9cb2c8}
-.rp-key b {font-weight:400; margin-right:9px}
+.rp-key .rp-trade-key {margin-right:4px}
 .rp-key>span:last-child {text-align:right}
 .rp-focus {display:flex;align-items:center;justify-content:center;padding:0 18px 16px;gap:9px;color:#abc2d5}
 .rp-focus time {color:white;}
@@ -205,7 +213,7 @@
 .rp-transport svg {pointer-events:none}
 .rp-transport button,.rp-transport select,.rp-controls .rp-peak {min-height:40px}
 .rp-transport button {width:42px; padding:0;}
-.rp-transport button:nth-child(2),.rp-transport button:nth-child(3) {width:47px}
+.rp-transport button:nth-child(3),.rp-transport button:nth-child(4) {width:47px}
 .rp-transport button.rp-play:hover:not(:disabled),.rp-transport .rp-on:hover:not(:disabled) {background:#abffed;color:#072320}
 .rp-transport button.rp-play,.rp-transport .rp-on {color:#072320;background:var(--mint);border-color:var(--mint)}
 .rp-transport select {padding-inline:8px;cursor:pointer}
@@ -239,7 +247,7 @@
   .rp-controls time {font-size:15px;}
   .rp-controls time b {font-size:18px;}
   .rp-transport {gap:3px}
-  .rp-transport button {width:38px}
+  .rp-transport button {width:36px}
   .rp-keys {display:none}
   .rp-controls button.rp-peak {padding:0 8px;}
 }
@@ -267,6 +275,7 @@
   .rp-trade,.rp-cols:not(.rp-rank) {grid-template-columns:minmax(0,1fr) auto 42px;}
   .rp-trade button,.rp-focus button,.rp-modes button,.rp-camera label,.rp-camera button {min-height:38px}
   .rp-tip {padding:4px 8px;}
+  .rp-tip span {font-size:14px;white-space:nowrap;}
   .rp-key {font-size:13px;}
   .rp-hint {font-size:13px;bottom:6px;}
   .rp-camera input {height:32px;}
@@ -298,7 +307,7 @@
   .rp-focus {padding:0 8px 12px;font-size:14px;gap:6px;}
   .rp-focus button {padding:0 8px; font-size:14px;}
   .rp-focus strong {font-size:16px}
-  .rp-controls {display:grid;grid-template-columns:1fr auto;gap:7px;}
+  .rp-controls {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;}
   .rp-controls time {grid-row:1;grid-column:span 2}
   .rp-deck {padding:8px 12px;}
   .rp-strip {height:49px;}
@@ -307,7 +316,7 @@
   .rp-sources {margin-top:6px}
   .rp-transport select {padding-inline:4px;}
   .rp-transport button {min-width:0;flex:1;max-width:44px;}
-  .rp-transport button:nth-child(2),.rp-transport button:nth-child(3) {flex:1.2;max-width:48px;}
+  .rp-transport button:nth-child(3),.rp-transport button:nth-child(4) {flex:1.2;max-width:48px;}
   .rp-strip {margin:7px 0 3px}
   .rp-controls button.rp-peak {font-size:14px}
   .rp-focus {padding-bottom:8px}
@@ -338,6 +347,8 @@
   .rp-key {font-size:11px}
   .rp-camera button:not(.rp-reset) svg {display:none}
   .rp-transport button:nth-child(n) {width:34px}
+  .rp-transport {gap:2px;}
+  .rp-transport svg {width:16px;}
   .rp-transport select {max-width:48px;}
 }
 @media(max-width:820px) and (max-height:765px) {
@@ -352,7 +363,7 @@
   .rp-camera {top:3px}
   .rp-sources {margin-top:4px}
 }
-@media(min-width:821px) and (max-width:960px) {
+@media(min-width:821px) and (max-width:1000px), (min-width:560px) and (max-width:639px) {
   .rp-controls {display:grid;grid-template-columns:1fr auto}
   .rp-controls time {grid-row:1;grid-column:span 2}
 }

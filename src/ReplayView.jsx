@@ -7,7 +7,7 @@ import {
 } from './replay/model.js';
 import { WalletActions } from './WalletActions.jsx';
 import { createScene } from './flight/scene.js';
-import { positionLabel, tokens, tradeGraph } from './replay/scene.js';
+import { positionLabel, replayLayout, tokens, tradeGraph } from './replay/scene.js';
 import './flight/flight.css';
 import './replay/replay.css';
 
@@ -133,10 +133,20 @@ function BuyerFilter({ view, minimum, onChange }) {
 const emptyBranches = new Set();
 const idle = () => {};
 
+const sideText = side => side === 'both' ? 'Buy + sell' : side ? 'Last ' + side : 'No swaps';
+
+function TradeKey() {
+  return (
+    <span className="rp-trade-key" title="Latest trade per wallet. A split dot means both sides traded in the same second.">
+      <b className="buy">● Buy</b> <b className="sell">● Sell</b>
+    </span>
+  );
+}
+
 function walletMetric(view, node) {
   if (view.mode === 'holdings') return positionLabel(node);
   if (view.mode === 'buyers') return node.buys + (node.buys === 1 ? ' buy' : ' buys') + ' · ' + dollars(node.usd);
-  return node.side ? 'Last ' + node.side + ' · ' + dollars(node.usd) + ' in 60s' : 'No swaps in 60s';
+  return node.side ? sideText(node.side) + ' · ' + dollars(node.usd) + ' in 60s' : 'No swaps in 60s';
 }
 
 const sol = new Intl.NumberFormat('en-US', { maximumFractionDigits: 9 });
@@ -301,7 +311,7 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
   );
 }
 
-function WalletScene({ view, time, mint, symbol, selected, onSelect, onMode, funding, onToggle, memory, resetRef, preview, onHover }) {
+function WalletScene({ view, arrivals, mint, symbol, selected, onSelect, onMode, funding, onToggle, memory, resetRef, preview, onHover }) {
   const holdings = view.mode === 'holdings';
   const buyers = view.mode === 'buyers';
   const camera = memory.current.camera;
@@ -330,10 +340,10 @@ function WalletScene({ view, time, mint, symbol, selected, onSelect, onMode, fun
   const [failed, setFailed] = useState(false);
   const [stretch, setStretch] = useState(1);
   const { shown, active, focused } = funding;
-  const model = useMemo(() => tradeGraph(view, mint, symbol, stretch, shown),
-    [view, mint, symbol, stretch, shown]);
+  const model = useMemo(() => tradeGraph(view, mint, symbol, stretch, shown, arrivals),
+    [view, mint, symbol, stretch, shown, arrivals]);
   useEffect(() => {
-    // Give the two arms more room on wide screens without altering camera zoom.
+    // Fit the same arrival rings to the viewport in every Replay view.
     const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
       if (height) setStretch(Math.max(1, Math.min(1.85, (0.76 * width) / height)));
     });
@@ -388,6 +398,7 @@ function WalletScene({ view, time, mint, symbol, selected, onSelect, onMode, fun
   }, [orbit, labels, focus, failed]);
   const node = view.nodes.find((n) => n.address === (hover || focus));
   const source = shown?.find((g) => g.address === (hover || focus));
+  const first = arrivals.get(node?.address)?.time;
   return (
     <div className="rp-orbit">
       <div className="map-sky" />
@@ -420,7 +431,7 @@ function WalletScene({ view, time, mint, symbol, selected, onSelect, onMode, fun
           </svg>
           Shared funders
         </button>
-        {!holdings && <span className="rp-window">{buyers ? 'Through ' + clock(time) : 'Last 60 seconds'}</span>}
+        {!holdings && <span className="rp-window">{buyers ? <TradeKey /> : 'Last 60 seconds'}</span>}
       </div>
       {failed ? (
         <div className="rp-fallback" role="status">
@@ -465,7 +476,8 @@ function WalletScene({ view, time, mint, symbol, selected, onSelect, onMode, fun
       {!failed && !source && node && (
         <div className="rp-tip">
           <code>{short(node.address)}</code>
-          <span className={node.side}>{walletMetric(view, node)}</span>
+          {first <= view.time && <span>First buy {clock(first)}</span>}
+          <span className={node.side}>{buyers && sideText(node.side) + ' · '}{walletMetric(view, node)}</span>
         </div>
       )}
       {!failed && !view.count && !selected && (
@@ -495,8 +507,8 @@ function WalletList({ view, frame, onSelect, grouped, hovered, preview }) {
         <time>{clock(frame.time)} UTC</time>
       </div>
       <p className="rp-estimate">
-        {buyers ? 'Each dot is a wallet that made a qualifying buy by this second, even if it sold later. Size shows total qualifying spend.'
-          : 'Estimated from loaded swaps only. Excludes opening balances and transfers.'}
+        {buyers ? 'Earlier buyers sit closer to the mint. Size shows qualifying spend. Colour follows the latest trade, even after a sale.'
+          : 'Earlier buyers sit closer to the mint. Estimates use loaded swaps and exclude opening balances and transfers.'}
       </p>
       <div className="rp-cols rp-rank">
         <span>#</span>
@@ -518,7 +530,7 @@ function WalletList({ view, frame, onSelect, grouped, hovered, preview }) {
             data-current={active}
           >
             <span>{buyers ? i + 1 : rank}</span>
-            <code><i className={side} role="img" aria-label={buyers ? 'Buyer' : 'Last ' + side} />{short(address)}</code>
+            <code><i className={side} role="img" aria-label={sideText(side)} title={sideText(side)} />{short(address)}</code>
             <span>{buyers ? dollars(usd) : tokens(amount)}</span>
             <i aria-hidden="true" className={'rp-bar ' + side}
               style={{ width: 100 * (buyers ? usd / (view.nodes[0].usd || 1) : amount / view.nodes[0].amount) + '%' }} />
@@ -533,7 +545,7 @@ function WalletList({ view, frame, onSelect, grouped, hovered, preview }) {
   );
 }
 
-function TradeList({ view, rows, selected, onSelect, onTrace, onWallet, frame, seekTime }) {
+function TradeList({ view, rows, firstBuy, selected, onSelect, onTrace, onWallet, frame, seekTime }) {
   const pin = selected && view.nodes.find((n) => n.address === selected);
   const [count, setCount] = useState(50);
   const list = useRef(null);
@@ -559,12 +571,17 @@ function TradeList({ view, rows, selected, onSelect, onTrace, onWallet, frame, s
           {pin && (
             <span className="rp-pin">
               {view.mode !== 'buyers' && 'Pinned · '}{walletMetric(view, pin)}
+              {view.mode === 'buyers' && view.minimum > 0 && ' · min ' + minimumText(view.minimum)}
               {pin.pinned && pin.rank ? ' · Outside top 100' : ''}
             </span>
           )}
+          {pin && <small>
+            {firstBuy <= frame.time ? 'First buy ' + (date(firstBuy) !== date(frame.time) ? date(firstBuy) + ' ' : '') + clock(firstBuy) + ' UTC' : 'No buy observed yet'}
+            {pin.side && <> · <span className={pin.side}>{sideText(pin.side)}</span></>}
+          </small>}
           {view.mode === 'holdings' && <small>Estimates exclude opening balances and transfers.</small>}
           <WalletActions address={selected} onWallet={onWallet} />
-          <small>{view.mode === 'buyers' ? 'Matching buys through ' + clock(frame.time) + ' UTC' : 'All loaded swaps · supply held unknown'}</small>
+          <small>{view.mode === 'buyers' ? 'All swaps through ' + clock(frame.time) + ' UTC' : 'All loaded swaps · supply held unknown'}</small>
         </div>
       )}
       <div className="rp-cols">
@@ -615,6 +632,7 @@ function TradeList({ view, rows, selected, onSelect, onTrace, onWallet, frame, s
 }
 export default function ReplayView({ data, memory, onData, onWallet, onTrace, blocked }) {
   const { frames, peak, positions, firstBuys } = useMemo(() => timeline(data.trades), [data]);
+  const arrivals = useMemo(() => replayLayout(firstBuys), [firstBuys]);
   const [mode, setMode] = useState(memory.current.mode || 'holdings');
   const holdings = mode === 'holdings';
   const buyers = mode === 'buyers';
@@ -648,8 +666,8 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
   const drawer = useRef(null);
   const walletRows = useMemo(
     () => selected ? data.trades.filter(t => t.address === selected &&
-      (!buyers || (t.side === 'buy' && t.time <= frame.time && t.usd >= minimum))).reverse() : null,
-    [data, selected, buyers, frame.time, minimum],
+      (!buyers || t.time <= frame.time)).reverse() : null,
+    [data, selected, buyers, frame.time],
   );
 
   useEffect(() => {
@@ -873,7 +891,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
         <WalletScene
           view={view}
           mint={data.mint}
-          time={frame.time}
+          arrivals={arrivals}
           symbol={data.symbol}
           selected={selected}
           onSelect={selectNode}
@@ -893,7 +911,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
               <span className="rp-lines">◆ Direct SOL payments</span>
             ) : (
               <span>
-                <b className="buy">● Buy</b> <b className="sell">● Sell</b><span className="rp-last"> · last side</span>
+                <TradeKey /><span className="rp-last"> · latest trade</span>
               </span>
             )}
             <span title={holdings
@@ -951,6 +969,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
           ) : (
             <TradeList
               view={view}
+              firstBuy={firstBuys.get(selected)}
               frame={frame}
               rows={walletRows || view.trades}
               selected={selected}
@@ -969,6 +988,18 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
               // Return pointer users to the player so space can toggle playback.
               if (event.detail && event.target.closest('button')) replayRef.current.focus({ preventScroll: true });
             }}>
+            <button
+              aria-label="Play from start" title="Play from the first loaded swap"
+              disabled={!last} onClick={() => {
+                setTime(frames[0].time);
+                setDirection(1);
+              }}>
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
+                strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 3v5h5M3.5 7.5A7 7 0 1 1 4 14" />
+                <path d="M9 7.5v5l4-2.5z" fill="currentColor" strokeWidth="1" />
+              </svg>
+            </button>
             <button
               title="Previous active second (←)" aria-keyshortcuts="ArrowLeft"
               aria-label="Previous active second"
