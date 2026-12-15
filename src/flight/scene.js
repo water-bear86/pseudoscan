@@ -368,8 +368,12 @@ export function createScene(el, handlers) {
     height = 0,
     px = 1;
   const resize = () => {
-    width = el.clientWidth || 1;
-    height = el.clientHeight || 1;
+    // A receipt transition can hide the canvas just before React saves the
+    // camera. Keep the last visible aspect ratio for the zoom calculation.
+    const { clientWidth, clientHeight } = el;
+    if (!clientWidth || !clientHeight) return;
+    width = clientWidth;
+    height = clientHeight;
     px = Math.min(window.devicePixelRatio || 1, 1.7, Math.max(1, Math.sqrt(2700000 / (width * height))));
     renderer.setPixelRatio(px);
     renderer.setSize(width, height, false);
