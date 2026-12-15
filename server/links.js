@@ -6,12 +6,41 @@
 import { identity } from '../src/flight/labels.js';
 import { isAddress } from './names.js';
 import { rpc, DEFAULT_RPC_URL } from './rpc.js';
+import { candidateMints } from './linkMarket.js';
 
 export const MAX_WALLETS = 80;
 export const HISTORY_LOOKUPS = 30;
-const MIN_SCORE = 0.35;
 const MAX_EDGES = 60;
 const FUNDER_FANOUT = 8; // a funder paying more visible wallets than this looks like a service
+const MIN_FUNDING_LAMPORTS = 10_000_000; // 0.01 SOL: smaller transfers are fees, rent dust or tips
+const DUST_RECIPIENTS = 5; // a payment to this many accounts at once is a payout, not funding
+// Confidence tiers. Links need two independent signal families; the score then
+// decides the tier. Low links are returned but hidden by default in the UI.
+export const TIERS = { high: 0.75, medium: 0.5, floor: 0.3 };
+export function tierOf(score) {
+  if (score >= TIERS.high) return 'high';
+  if (score >= TIERS.medium) return 'medium';
+  return 'low';
+}
+export const FAMILY = {
+  sameBatch: 'funding',
+  sharedFunder: 'funding',
+  directFunding: 'funding',
+  fundedClose: 'timing',
+  createdClose: 'timing',
+  sameSlot: 'timing',
+  launchSnipe: 'market',
+  coBuy: 'market',
+  topHolders: 'market',
+  correlatedTrades: 'market',
+  soldSamePump: 'market',
+  similarPnl: 'market',
+  creatorOverlap: 'identity',
+  aliasOverlap: 'identity',
+};
+// Corroborating-only signals: they add weight inside a family but never count
+// as a family by themselves.
+const SUPPORT = new Set(['matchingAmount', 'sameSecond', 'sharedPrograms', 'linkedTransfer', 'holderOverlap']);
 const PROGRAM_SHARE = 0.5; // ignore programs used by more than half the wallets (popular routers)
 
 export const WEIGHTS = {
@@ -28,7 +57,21 @@ export const WEIGHTS = {
   aliasOverlap: 0.3,
   holderOverlap: 0.1,
   linkedTransfer: 0.05,
+  // CoinGecko market behaviour
+  launchSnipe: 0.3,
+  coBuy: 0.35,
+  topHolders: 0.15,
+  correlatedTrades: 0.25,
+  soldSamePump: 0.25,
+  similarPnl: 0.1,
 };
+
+// Fan-out down-weight: a funder that paid 2 visible wallets is telling, one
+// that paid 7 is closer to a distributor.
+export function fanoutFactor(n) {
+  if (n <= 2) return 1;
+  return Math.max(0.25, 1 - (n - 2) * 0.15);
+}
 
 const short = (a) => (a ? a.slice(0, 4) + '…' + a.slice(-4) : '');
 const pairKey = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
@@ -62,6 +105,7 @@ export function collectEvidence({ nodes = [], scans = [] }) {
   const seen = new Set();
   const addFunding = (wallet, funder, tx) => {
     if (!wallets.has(wallet) || !funder || funder === wallet) return;
+    if (!(tx.amount >= MIN_FUNDING_LAMPORTS)) return;
     if (!funders.has(wallet)) funders.set(wallet, new Map());
     const m = funders.get(wallet);
     const prev = m.get(funder);
@@ -97,8 +141,13 @@ export function collectEvidence({ nodes = [], scans = [] }) {
           const [from, to] = dir === 'out' ? [center, peer] : [peer, center];
           addFunding(to, from, tx);
           if (dir === 'out' && tx.solRecipients > 1 && tx.sig) {
-            if (!batches.has(tx.sig)) batches.set(tx.sig, { from, to: new Set() });
-            batches.get(tx.sig).to.add(peer);
+            if (!batches.has(tx.sig)) batches.set(tx.sig, { from, to: new Set(), amounts: new Map(), recipients: tx.solRecipients });
+            const b = batches.get(tx.sig);
+            b.recipients = Math.max(b.recipients, tx.solRecipients);
+            if (tx.amount >= MIN_FUNDING_LAMPORTS) {
+              b.to.add(peer);
+              b.amounts.set(peer, tx.amount);
+            }
           }
         }
       }
@@ -107,7 +156,7 @@ export function collectEvidence({ nodes = [], scans = [] }) {
   return { byId, wallets, funders, batches, activity };
 }
 
-export function scoreLinks(input = {}, { history = new Map(), holders = [] } = {}) {
+export function scoreLinks(input = {}, { history = new Map(), holders = [], markets = [] } = {}) {
   const { byId, wallets, funders, batches, activity } = collectEvidence(input);
   const pairs = new Map();
   const link = (a, b, key, weight, reason) => {
@@ -120,14 +169,22 @@ export function scoreLinks(input = {}, { history = new Map(), holders = [] } = {
   };
 
   // Same payment batch: one transaction paid several wallets.
-  for (const { from, to } of batches.values()) {
+  for (const b of batches.values()) {
+    const { from, to } = b;
     if (isService(from, byId.get(from))) continue;
     const list = [...to].filter((w) => wallets.has(w));
-    if (list.length > FUNDER_FANOUT) continue;
+    if (list.length < 2 || b.recipients > FUNDER_FANOUT + 4) continue;
+    const amounts = list.map((w) => b.amounts.get(w)).filter((x) => x > 0);
+    const equal = amounts.length >= 2 && (Math.max(...amounts) - Math.min(...amounts)) / Math.max(...amounts) <= 0.02;
+    // Many recipients paid the same amount looks like a payout or airdrop.
+    const payout = b.recipients >= DUST_RECIPIENTS && equal;
+    let w = WEIGHTS.sameBatch * fanoutFactor(b.recipients);
+    if (payout) w *= 0.3;
     for (let i = 0; i < list.length; i++)
       for (let j = i + 1; j < list.length; j++)
-        link(list[i], list[j], 'sameBatch', WEIGHTS.sameBatch,
-          'Funded in the same payment batch from ' + short(from));
+        link(list[i], list[j], 'sameBatch', w,
+          'Funded in the same payment batch from ' + short(from) +
+            (payout ? ' (one of ' + b.recipients + ' equal-amount recipients, looks like a payout)' : ''));
   }
 
   // Shared funder, skipping exchanges, programs and high-fanout funders.
@@ -144,8 +201,10 @@ export function scoreLinks(input = {}, { history = new Map(), holders = [] } = {
       for (let j = i + 1; j < list.length; j++) {
         const a = funders.get(list[i]).get(funder);
         const b = funders.get(list[j]).get(funder);
-        link(list[i], list[j], 'sharedFunder', WEIGHTS.sharedFunder, 'Both funded by ' + short(funder));
-        if (a.time && b.time && Math.abs(a.time - b.time) <= 3600)
+        link(list[i], list[j], 'sharedFunder', WEIGHTS.sharedFunder * fanoutFactor(set.size),
+          'Both funded by ' + short(funder) + (set.size > 3 ? ' (which funded ' + set.size + ' wallets here)' : ''));
+        // Same transaction: the identical time is the batch itself, not separate timing evidence.
+        if (a.time && b.time && a.sig !== b.sig && Math.abs(a.time - b.time) <= 3600)
           link(list[i], list[j], 'fundedClose', WEIGHTS.fundedClose,
             'Funded by ' + short(funder) + ' ' + gap(a.time - b.time) + ' apart');
         if (a.amount > 0 && b.amount > 0 && Math.abs(a.amount - b.amount) / Math.max(a.amount, b.amount) <= 0.02)
@@ -229,32 +288,122 @@ export function scoreLinks(input = {}, { history = new Map(), holders = [] } = {
       if (sharedName) link(list[i], list[j], 'aliasOverlap', WEIGHTS.aliasOverlap, 'Share the alias "' + sharedName + '"');
     }
 
-  // Top-holder overlap: both are top holders of the same token.
+  // Top-holder overlap supplied by the client (support only).
   const holderSet = new Set((holders || []).filter((h) => wallets.has(h)));
-  const hs = [...holderSet];
-  for (let i = 0; i < hs.length; i++)
-    for (let j = i + 1; j < hs.length; j++)
-      link(hs[i], hs[j], 'holderOverlap', WEIGHTS.holderOverlap, 'Both are top holders of the same token');
+  const hl = [...holderSet];
+  for (let i = 0; i < hl.length; i++)
+    for (let j = i + 1; j < hl.length; j++)
+      link(hl[i], hl[j], 'holderOverlap', WEIGHTS.holderOverlap, 'Both are top holders of the same token');
+
+  // CoinGecko market behaviour, per token.
+  for (const mk of markets || []) {
+    if (!mk || !Array.isArray(mk.trades)) continue;
+    const sym = mk.symbol || short(mk.mint);
+    const trades = mk.trades.filter((t) => t && wallets.has(t.address) && Number.isFinite(t.time));
+    if (!trades.length) continue;
+    const created = Number.isFinite(mk.created) ? mk.created : null;
+    const covered = created != null && Math.min(...mk.trades.map((t) => t.time)) - created <= 120;
+    const byWallet = new Map();
+    for (const t of trades) {
+      if (!byWallet.has(t.address)) byWallet.set(t.address, []);
+      byWallet.get(t.address).push(t);
+    }
+    const prof = new Map();
+    for (const [w, list] of byWallet) {
+      list.sort((a, b) => a.time - b.time);
+      const buys = list.filter((t) => t.side === 'buy');
+      const sells = list.filter((t) => t.side === 'sell');
+      const bought = buys.reduce((s, t) => s + (t.amount || 0), 0);
+      const sold = sells.reduce((s, t) => s + (t.amount || 0), 0);
+      prof.set(w, {
+        firstBuy: buys[0]?.time ?? null,
+        lastSell: sells.length ? sells[sells.length - 1].time : null,
+        buys, sells,
+        exitShare: bought > 0 ? sold / bought : null,
+        pnl: list.reduce((s, t) => s + (t.side === 'sell' ? t.usd || 0 : -(t.usd || 0)), 0),
+      });
+    }
+    // Popular seconds: many distinct buyers in one second is normal launch traffic.
+    const buyersAt = new Map();
+    for (const t of mk.trades) if (t.side === 'buy') {
+      if (!buyersAt.has(t.time)) buyersAt.set(t.time, new Set());
+      buyersAt.get(t.time).add(t.address);
+    }
+    const ws = [...prof.keys()];
+    for (let i = 0; i < ws.length; i++)
+      for (let j = i + 1; j < ws.length; j++) {
+        const a = prof.get(ws[i]);
+        const b = prof.get(ws[j]);
+        if (covered && a.firstBuy != null && b.firstBuy != null && a.firstBuy - created <= 60 && b.firstBuy - created <= 60)
+          link(ws[i], ws[j], 'launchSnipe', WEIGHTS.launchSnipe,
+            'Both bought ' + sym + ' within a minute of launch (' + Math.max(0, a.firstBuy - created) + 's and ' + Math.max(0, b.firstBuy - created) + 's after pool creation)');
+        let co = null;
+        for (const x of a.buys) {
+          if (!b.buys.some((y) => y.time === x.time && y.signature !== x.signature)) continue;
+          const crowd = buyersAt.get(x.time)?.size || 0;
+          if (crowd > 6) continue;
+          co = { dt: created != null ? x.time - created : null, crowd };
+          break;
+        }
+        if (co)
+          link(ws[i], ws[j], 'coBuy', WEIGHTS.coBuy,
+            'Bought ' + sym + ' in the same second' + (co.dt != null && co.dt >= 0 ? ' (' + gap(co.dt) + ' after launch)' : '') + ', with only ' + co.crowd + ' buyers that second');
+        if (a.firstBuy != null && b.firstBuy != null && a.lastSell != null && b.lastSell != null) {
+          const entry = Math.abs(a.firstBuy - b.firstBuy);
+          const exit = Math.abs(a.lastSell - b.lastSell);
+          if (entry <= 300 && exit <= 300 && !(a.firstBuy === b.firstBuy && a.lastSell === b.lastSell && entry === 0 && exit === 0 && a.buys[0]?.signature === b.buys[0]?.signature))
+            link(ws[i], ws[j], 'correlatedTrades', WEIGHTS.correlatedTrades,
+              'Entered ' + sym + ' ' + gap(entry) + ' apart and made their last sale ' + gap(exit) + ' apart');
+        }
+        let pump = null;
+        outer: for (const x of a.sells)
+          for (const y of b.sells) {
+            if (x.signature === y.signature || Math.abs(x.time - y.time) > 120) continue;
+            const before = mk.trades.filter((t) => t.time <= x.time && t.time >= x.time - 900 && t.price > 0);
+            const low = before.length ? Math.min(...before.map((t) => t.price)) : null;
+            if (low && x.price >= low * 1.3) { pump = Math.abs(x.time - y.time); break outer; }
+          }
+        if (pump != null)
+          link(ws[i], ws[j], 'soldSamePump', WEIGHTS.soldSamePump,
+            'Sold ' + sym + ' ' + gap(pump) + ' apart, both into a price rise of 30% or more');
+        if (a.exitShare != null && b.exitShare != null && a.exitShare >= 0.8 && b.exitShare >= 0.8 &&
+            a.pnl !== 0 && Math.sign(a.pnl) === Math.sign(b.pnl) &&
+            Math.abs(a.pnl - b.pnl) / Math.max(Math.abs(a.pnl), Math.abs(b.pnl)) <= 0.35)
+          link(ws[i], ws[j], 'similarPnl', WEIGHTS.similarPnl,
+            'Both sold nearly all their ' + sym + ' and ended with similar profit or loss');
+      }
+    const holders = new Set((mk.holders || []).map((h) => (typeof h === 'string' ? h : h?.address)).filter((h) => wallets.has(h)));
+    const hs = [...holders];
+    for (let i = 0; i < hs.length; i++)
+      for (let j = i + 1; j < hs.length; j++)
+        link(hs[i], hs[j], 'topHolders', WEIGHTS.topHolders, 'Both are top holders of ' + sym);
+  }
 
   const edges = [];
+  const lowEdges = [];
   for (const p of pairs.values()) {
     const signals = [...p.signals.entries()];
-    // Weak signals alone (programs, same second, holder overlap) never make a link.
-    const strong = signals.some(([k]) => !['sharedPrograms', 'sameSecond', 'holderOverlap', 'linkedTransfer'].includes(k));
-    if (!strong) continue;
+    const families = [...new Set(signals.map(([k]) => FAMILY[k]).filter(Boolean))];
+    // Precision over recall: at least two independent families must agree.
+    if (families.length < 2) continue;
     const total = signals.reduce((s, [, v]) => s + v.weight, 0);
     const score = Math.round((1 - Math.exp(-total)) * 100) / 100;
-    if (score < MIN_SCORE) continue;
-    edges.push({
+    if (score < TIERS.floor) continue;
+    const tier = tierOf(score);
+    const edge = {
       source: p.source,
       target: p.target,
       score,
+      tier,
+      families,
       reasons: signals.sort((a, b) => b[1].weight - a[1].weight).map(([, v]) => v.reason),
       signals: signals.map(([k]) => k),
-    });
+    };
+    (tier === 'low' ? lowEdges : edges).push(edge);
   }
   edges.sort((a, b) => b.score - a.score);
-  return { edges: edges.slice(0, MAX_EDGES), wallets: wallets.size };
+  lowEdges.sort((a, b) => b.score - a.score);
+  return { edges: edges.slice(0, MAX_EDGES), low: lowEdges.slice(0, MAX_EDGES), wallets: wallets.size };
 }
 
 // Oldest successful transaction for a wallet, via Helius when available.
@@ -286,12 +435,12 @@ export async function firstActivity(address, rpcUrl) {
   void base;
 }
 
-export function createLinkService({ lookup = firstActivity } = {}) {
+export function createLinkService({ lookup = firstActivity, marketEvidence = null } = {}) {
   const cache = new Map(); // key -> { expires, value }
   const history = new Map(); // wallet -> { expires, value }
   let lookups = 0;
   let windowStart = Date.now();
-  return async function links(body, rpcUrl) {
+  return async function links(body, rpcUrl, cgKey) {
     const nodes = Array.isArray(body?.nodes) ? body.nodes.slice(0, 1500) : [];
     const scans = Array.isArray(body?.scans) ? body.scans.slice(0, 60) : [];
     const holders = Array.isArray(body?.holders) ? body.holders.filter(isAddress).slice(0, 50) : [];
@@ -299,6 +448,7 @@ export function createLinkService({ lookup = firstActivity } = {}) {
       nodes.map((n) => n.id).sort(),
       scans.map((s) => s.address).sort(),
       holders.slice().sort(),
+      candidateMints({ ...body, scans }).slice(0, 3),
     ]);
     const hit = cache.get(key);
     if (hit && hit.expires > Date.now()) return { ...hit.value, cached: true };
@@ -339,10 +489,23 @@ export function createLinkService({ lookup = firstActivity } = {}) {
       });
     }
     if (history.size > 5000) history.delete(history.keys().next().value);
-    const result = scoreLinks({ nodes, scans }, { history: found, holders });
+    let market = { status: 'none', markets: [], tokens: [] };
+    if (marketEvidence) {
+      try {
+        market = await marketEvidence(candidateMints({ ...body, scans }), cgKey);
+      } catch {
+        market = { status: 'unavailable', markets: [], tokens: [] };
+      }
+    } else market = { status: 'unavailable', markets: [], tokens: [] };
+    const result = scoreLinks({ nodes, scans }, { history: found, holders, markets: market.markets });
     const value = {
       ...result,
       history: { checked, limit: HISTORY_LOOKUPS, partial: skipped > 0 },
+      market: {
+        status: market.status,
+        tokens: market.tokens,
+        note: market.status === 'unavailable' ? 'CoinGecko evidence unavailable' : null,
+      },
     };
     cache.set(key, { expires: Date.now() + 5 * 60_000, value });
     if (cache.size > 200) cache.delete(cache.keys().next().value);

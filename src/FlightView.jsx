@@ -339,6 +339,7 @@ function WalletView({
   const [undoStack, setUndoStack] = useState([]);
   const knownKids = useRef(new Map());
   const [operatorOn, setOperatorOn] = useState(true);
+  const [showLowLinks, setShowLowLinks] = useState(false);
   const [operator, setOperator] = useState({ edges: [], loading: false, error: null, history: null });
 
   const base = useMemo(
@@ -685,6 +686,7 @@ function WalletView({
     const slim = (n, dir) => ({
       address: n.address,
       kind: n.kind,
+      mints: Object.fromEntries(Object.keys(n.mints || {}).slice(0, 4).map((m) => [m, 1])),
       [dir + 'Count']: n[dir + 'Count'],
       txs: (n.txs || [])
         .filter((tx) => tx.dir === dir)
@@ -718,7 +720,10 @@ function WalletView({
       for (const h of t?.topHolders || []) if (h.address) holders.push(h.address);
     setOperator((prev) => ({ ...prev, loading: true }));
     const timer = setTimeout(() => {
-      const body = { root: model.root, nodes, scans, holders: [...new Set(holders)].slice(0, 50) };
+      const launchMints = [];
+      for (const id of [model.root, ...branches.map((b) => b.address)])
+        for (const l of profiles?.[id]?.creator?.launches || []) if (l?.mint) launchMints.push(l.mint);
+      const body = { root: model.root, nodes, scans, holders: [...new Set(holders)].slice(0, 50), mints: [...new Set(launchMints)].slice(0, 6) };
       // Drop the oldest branch scans until the request fits comfortably.
       const size = () => new TextEncoder().encode(JSON.stringify(body)).length;
       while (body.scans.length > 1 && size() > 30000) body.scans.pop();
@@ -730,7 +735,7 @@ function WalletView({
       getLinks(body, controller.signal).then(
         (result) => {
           if (controller.signal.aborted) return;
-          setOperator({ edges: result.edges || [], loading: false, error: result.error || null, history: result.history || null });
+          setOperator({ edges: result.edges || [], loading: false, error: result.error || null, history: result.history || null, low: result.low || [], market: result.market || null });
         },
       );
     }, 400);
@@ -742,8 +747,9 @@ function WalletView({
   }, [scanKey, profiles]);
   const operatorEdges = useMemo(() => {
     const ids = new Set(model.nodes.map((n) => n.id));
-    return (operator.edges || []).filter((e) => ids.has(e.source) && ids.has(e.target));
-  }, [operator, model]);
+    const rows = [...(operator.edges || []), ...(showLowLinks ? operator.low || [] : [])];
+    return rows.filter((e) => ids.has(e.source) && ids.has(e.target));
+  }, [operator, model, showLowLinks]);
   useEffect(() => {
     scene.current?.set({ operatorLinks: operatorEdges, operatorOn });
   }, [operatorEdges, operatorOn, model]);
@@ -914,6 +920,17 @@ function WalletView({
               {operator.loading ? 'Checking operators…' : 'Same operator' + (operatorEdges.length ? ' · ' + operatorEdges.length : '')}
             </button>
           )}
+          {!graph && operatorOn && (operator.low || []).length > 0 && (
+            <button
+              type="button"
+              className="map-operator-toggle map-operator-low"
+              aria-pressed={showLowLinks}
+              title="Low-confidence links are hidden by default"
+              onClick={() => setShowLowLinks(!showLowLinks)}
+            >
+              {showLowLinks ? 'Hide' : 'Show'} {operator.low.length} low
+            </button>
+          )}
           {undoStack.length > 0 && (
             <button type="button" className="map-undo" disabled={!!pending || loading} onClick={undo} title="Undo the last expand or collapse">
               <Icon name="reset" size={14} />
@@ -1077,11 +1094,19 @@ function WalletView({
           {operatorOn && selected && operatorFor(selected.id).length > 0 && (
             <section className="operator-links" aria-label="Likely same operator">
               <small>Likely same operator · heuristic</small>
+              {operator.market?.note && <em className="operator-note">{operator.market.note}</em>}
+              {operator.market?.status === 'ok' || operator.market?.status === 'partial' ? (
+                <em className="operator-note">
+                  CoinGecko trades checked for {(operator.market.tokens || []).map((t) => t.symbol || t.mint.slice(0, 4)).join(', ')}
+                </em>
+              ) : null}
               {operatorFor(selected.id).map((e) => (
                 <div className="operator-link" key={e.source + e.target}>
                   <button type="button" className="map-row operator-peer" onClick={() => select(e.other)}>
                     <AccountName node={byId.get(e.other)} />
-                    <b className="operator-score">{Math.round(e.score * 100)}%</b>
+                    <b className={'operator-score tier-' + (e.tier || 'medium')}>
+                      {e.tier ? e.tier[0].toUpperCase() + e.tier.slice(1) + ' · ' : ''}{Math.round(e.score * 100)}%
+                    </b>
                   </button>
                   <ul>
                     {e.reasons.map((r) => (

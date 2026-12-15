@@ -14,17 +14,61 @@ const tx = (sig, dir, o = {}) => ({ sig, dir, blockTime: 1000, slot: 10, amount:
 const nodes = (...ids) => ids.map((id) => ({ id, kind: 'wallet', degree: 1 }));
 const out = (address, rows) => ({ address, inCount: 0, outCount: 1, txs: rows });
 
-test('same payment batch from a private wallet links the recipients', () => {
+test('same payment batch from a private wallet alone does not link the recipients', () => {
   const scans = [{ address: F, inflows: [], outflows: [
     out(A, [tx('batch1', 'out', { solRecipients: 2 })]),
     out(B, [tx('batch1', 'out', { solRecipients: 2 })]),
   ] }];
   const { edges } = scoreLinks({ nodes: nodes(F, A, B), scans });
   const e = edges.find((x) => [x.source, x.target].sort().join() === [A, B].sort().join());
-  assert.ok(e, 'expected A-B edge');
-  assert.ok(e.signals.includes('sameBatch'));
-  assert.ok(e.score > 0.5 && e.score <= 1);
-  assert.match(e.reasons.join(' '), /same payment batch/);
+  assert.equal(e, undefined, 'funding alone must not draw an edge');
+});
+
+test('a shared funder alone does not link wallets', () => {
+  const scans = [{ address: F, inflows: [], outflows: [
+    out(A, [tx('f1', 'out', { blockTime: 1000, slot: 10 })]),
+    out(B, [tx('f2', 'out', { blockTime: 90000, slot: 9000 })]),
+  ] }];
+  const r = scoreLinks({ nodes: nodes(F, A, B), scans });
+  assert.equal(r.edges.length + r.low.length, 0);
+});
+
+test('funding plus market behaviour links wallets, with a tier', () => {
+  const scans = [{ address: F, inflows: [], outflows: [
+    out(A, [tx('f1', 'out', { blockTime: 1000 })]),
+    out(B, [tx('f2', 'out', { blockTime: 90000 })]),
+  ] }];
+  const markets = [{
+    mint: C, symbol: 'TEST', created: 100000,
+    trades: [
+      { time: 100000, side: 'buy', address: D, signature: 's0', amount: 1, usd: 10, price: 1 },
+      { time: 100005, side: 'buy', address: A, signature: 's1', amount: 1, usd: 10, price: 1 },
+      { time: 100005, side: 'buy', address: B, signature: 's2', amount: 1, usd: 10, price: 1 },
+    ],
+    holders: [],
+  }];
+  const r = scoreLinks({ nodes: nodes(F, A, B, C, D), scans }, { markets });
+  const e = [...r.edges, ...r.low].find((x) => [x.source, x.target].includes(A) && [x.source, x.target].includes(B));
+  assert.ok(e, 'expected corroborated edge');
+  assert.ok(e.families.includes('funding') && e.families.includes('market'));
+  assert.ok(['high', 'medium', 'low'].includes(e.tier));
+  assert.match(e.reasons.join(' '), /same second/);
+});
+
+test('dust funding under 0.01 SOL is ignored', () => {
+  const scans = [{ address: F, inflows: [], outflows: [
+    out(A, [tx('f1', 'out', { blockTime: 1000, amount: 2_000_000 })]),
+    out(B, [tx('f2', 'out', { blockTime: 1100, amount: 2_000_000 })]),
+  ] }];
+  const r = scoreLinks({ nodes: nodes(F, A, B), scans });
+  assert.equal(r.edges.length + r.low.length, 0);
+});
+
+test('fan-out down-weights a funder that paid many wallets', async () => {
+  const { fanoutFactor } = await import('../server/links.js');
+  assert.equal(fanoutFactor(2), 1);
+  assert.ok(fanoutFactor(6) < fanoutFactor(3));
+  assert.ok(fanoutFactor(20) >= 0.25);
 });
 
 test('a shared private funder links wallets, with timing and amount bonuses', () => {
@@ -62,7 +106,9 @@ test('same slot activity links wallets; the same transaction does not', () => {
   ];
   const { edges } = scoreLinks({ nodes: nodes(A, B, C, D), scans });
   const ab = edges.find((e) => [e.source, e.target].includes(A) && [e.source, e.target].includes(B));
-  assert.ok(ab?.signals.includes('sameSlot'));
+  // Same slot is timing only, so without a second family it draws no edge.
+  assert.ok(!ab);
+  void ab;
   // A and C only ever appear together in the same transaction t1.
   const ac = edges.find((e) => [e.source, e.target].includes(A) && [e.source, e.target].includes(C));
   assert.ok(!ac || !ac.signals.includes('sameSlot'));

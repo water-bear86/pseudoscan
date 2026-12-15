@@ -4,6 +4,7 @@ import { traceFunding, FundingError } from './funding.js';
 import { createReplayService, ReplayError } from './replay.js';
 import { createGecko, enrich } from './coingecko.js';
 import { createLinkService } from './links.js';
+import { createMarketEvidence } from './linkMarket.js';
 import { randomUUID } from 'node:crypto';
 import { crawl } from './crawl.js';
 import { findPath } from './pathfind.js';
@@ -250,7 +251,11 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
     if (!services.has(k)) services.set(k, { gecko: createGecko(k), replay: createReplayService(k) });
     return services.get(k);
   };
-  const linkService = createLinkService();
+  const marketEvidence = createMarketEvidence({
+    replayFor: (k) => getServices(k).replay,
+    geckoFor: (k) => getServices(k).gecko,
+  });
+  const linkService = createLinkService({ marketEvidence });
   const jobs = new Map();
   const cached = responseCache();
   const allow = requestBudget();
@@ -329,7 +334,7 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
         if (!Array.isArray(params.nodes) || !Array.isArray(params.scans))
           return json(res, 400, { error: 'Send the loaded graph nodes and scans.' });
         try {
-          return json(res, 200, await linkService(params, rpcUrl));
+          return json(res, 200, await linkService(params, rpcUrl, cgKey));
         } catch {
           return json(res, 200, { edges: [], partial: true, error: 'Connector unavailable.' });
         }
