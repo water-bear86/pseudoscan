@@ -1,4 +1,4 @@
-import { Box3, Vector3, MathUtils } from 'three';
+import { Box3, Frustum, Matrix4, Vector3, MathUtils } from 'three';
 
 export const STEP = 166;
 export const MAX_DEPTH = 116;
@@ -78,6 +78,29 @@ export function tourPoint(route, progress, dest) {
   return dest;
 }
 
+// Intersect the visible frustum with the graph's central plane. Clipping this
+// rectangle stays finite even when an orbit turns the camera edge-on.
+export function visiblePlane(camera, left, right, halfHeight) {
+  const matrix = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const { planes } = new Frustum().setFromProjectionMatrix(matrix);
+  let polygon = [[left, -halfHeight], [right, -halfHeight], [right, halfHeight], [left, halfHeight]];
+  for (const plane of planes) {
+    const inside = [];
+    const side = ([x, y]) => plane.normal.x * x + plane.normal.y * y + plane.constant;
+    for (let i = 0; i < polygon.length; i++) {
+      const p = polygon[i], q = polygon[(i + 1) % polygon.length];
+      const a = side(p), b = side(q);
+      if (a >= 0) inside.push(p);
+      if ((a < 0) !== (b < 0)) {
+        const t = a / (a - b);
+        inside.push([lerp(p[0], q[0], t), lerp(p[1], q[1], t)]);
+      }
+    }
+    polygon = inside;
+  }
+  return polygon;
+}
+
 export function createCameraRig(camera) {
   let yaw = 0,
     pitch = 0,
@@ -102,8 +125,36 @@ export function createCameraRig(camera) {
     const fit = Math.max(MAX_HEIGHT + 14, (STEP + 68) / camera.aspect);
     return Math.max(normal, MAX_DEPTH + fit / tangent());
   };
+  const place = () => {
+    offset.set(Math.sin(angle) * Math.cos(tilt), Math.sin(tilt), Math.cos(angle) * Math.cos(tilt));
+    camera.position.copy(look).addScaledVector(offset, distance);
+    camera.lookAt(look);
+    camera.updateMatrixWorld();
+  };
 
   return {
+    // Save the rendered pose, including a partially eased move. Restoring
+    // as a held view prevents replaying the approach on the return trip.
+    snapshot() {
+      if (!distance) return null;
+      return { pan: look.x, elevation: look.y, yaw: angle, pitch: tilt, zoom: baseDistance() / distance };
+    },
+    restore(state, pose, adjustable) {
+      if (!pose || ![pose.pan, pose.elevation, pose.yaw, pose.pitch, pose.zoom].every(Number.isFinite)
+        || pose.zoom <= 0 || pose.zoom > 3.8 + 1e-9) return false;
+      spreadable = adjustable;
+      zoom = pose.zoom;
+      angle = yaw = pose.yaw;
+      tilt = pitch = pose.pitch;
+      state.pan = x = pose.pan;
+      state.elevation = y = pose.elevation;
+      look.set(x, y, 0);
+      distance = baseDistance() / zoom;
+      mode = 'manual';
+      transition = previousTour = null;
+      place();
+      return true;
+    },
     orbit(dx, dy) {
       yaw -= dx * 0.006;
       yaw = Math.atan2(Math.sin(yaw), Math.cos(yaw));
@@ -184,10 +235,7 @@ export function createCameraRig(camera) {
         distance = lerp(transition.distance, distance, t);
         if (t === 1) transition = null;
       }
-      offset.set(Math.sin(angle) * Math.cos(tilt), Math.sin(tilt), Math.cos(angle) * Math.cos(tilt));
-      camera.position.copy(look).addScaledVector(offset, distance);
-      camera.lookAt(look);
-      camera.updateMatrixWorld();
+      place();
     },
   };
 }

@@ -152,7 +152,7 @@
   gap: 2px;
 }
 .map-tools button,
-.map-pop button[title],
+.map-pop .map-row button[title],
 .map-dock button[title] {
   width: 37px;
   height: 36px;
@@ -302,7 +302,7 @@
   font: 15px/1.35 var(--mono);
   overflow-wrap: anywhere;
   color: #b3c7dd;
-  max-width: calc(100% - 45px);
+  user-select: all;
 }
 .map-row b {
   overflow: hidden;
@@ -321,13 +321,6 @@
 .map-pop a {
   font-size: 15px;
   color: var(--aqua);
-}
-.map-pop .map-expand {
-  background: #1b403e;
-  color: var(--aqua);
-  font-size: 16px;
-  border-radius: 7px;
-  min-height: 36px;
 }
 .map-pop input {
   background: #050a10;
@@ -363,14 +356,13 @@
     top: 10px;
   }
   .map-tools button,
-  .map-pop button[title],
+  .map-pop .map-row button[title],
   .map-dock button[title],
   .map-dock .map-speed {
     width: 40px;
     height: 40px;
     flex-shrink: 0;
   }
-  .map-pop .map-expand,
   .map-list button,
   .map-dock input {
     min-height: 40px;
@@ -604,6 +596,13 @@
   color: #e6f1fd;
   text-align: center;
   border: 0;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+.space-map .map-tag.dense:not(.hot, .home) {
+  color: #dbe8f2;
+  background: #06111ceb;
+  box-shadow: 0 0 5px 2px #06111ca8;
   border-radius: 3px;
   padding: 0 3px;
 }
@@ -1266,7 +1265,7 @@
   min-height: 42px;
   border-radius: 8px;
   width: 100%;
-  margin-top: 5px;
+  margin-bottom: 12px;
 }
 .trace-body .trace-primary:hover {
   background: #a4feeb;
@@ -1449,4 +1448,80 @@
 @media(max-width:559px){
  .hold-tools {top:65px}
  .rug-view .hold-tools,.rug-view .holdings-map .map-id {top:12px}
+}
+
+/* A stable action strip follows the selected address in each inspector. */
+.wallet-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 5px;
+  flex-shrink: 0;
+  width: 100%;
+}
+:is(.space-map, .rp) .wallet-actions > :is(button, a) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 52px;
+  padding: 4px 0;
+  border-radius: 7px;
+  border: 1px solid #2b4154;
+  background: #101f2d;
+  color: #c3d6e7;
+  font: 14px/1 var(--ui);
+  text-decoration: none;
+}
+:is(.space-map, .rp) .wallet-actions > button.wallet-primary {
+  border-color: #30685f;
+  background: #153734;
+  color: var(--mint);
+}
+:is(.space-map, .rp) .wallet-actions > :is(button:enabled, a):hover {
+  background: #1d4248;
+  color: #ecfffb;
+  border-color: #508c89;
+}
+.wallet-actions > :active { filter: brightness(1.25); }
+.map-pop .wallet-actions { grid-template-columns: minmax(0, 1.16fr); }
+@media (max-width: 760px) and (min-height: 561px) {
+  /* Keep the selected wallet and the centre of the graph visible together. */
+  .space-map .map-pop:has(.wallet-actions) {
+    max-height: max(190px, 40%);
+    padding: 10px 14px;
+    gap: 7px;
+  }
+}
+.trace-body .wallet-actions { margin: 10px 0; }
+.hold-inspect .wallet-actions { flex: 1 1 235px; }
+.wallet-manual-copy {
+  display: grid;
+  gap: 5px;
+  font: 14px var(--ui);
+  color: #bad0df;
+}
+.wallet-manual-copy input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px;
+  background: #050a10;
+  border: 1px solid #385465;
+  color: white;
+  font: 16px var(--mono);
+}
+@media (max-height: 560px) {
+  :is(.space-map, .rp) .wallet-actions > :is(button, a) {
+    min-height: 44px;
+    gap: 2px;
+  }
+  .map-pop, .map-pop.map-creator {
+    top: 10px;
+    left: auto;
+    right: 10px;
+    width: 300px;
+    max-height: calc(100% - 20px);
+  }
 }

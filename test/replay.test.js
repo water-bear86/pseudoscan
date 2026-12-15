@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createReplayService, normalizeTrade, selectPools } from '../server/replay.js';
 import { infrastructure, RAY_V4 } from '../src/market.js';
 import {
-  atTime, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline,
+  atTime, buyersSnapshot, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot, previousBuy, replayOptions, replayPath, snapshot, timeline,
 } from '../src/replay/model.js';
 import { tradeGraph } from '../src/replay/scene.js';
 import { layout, routeIds } from '../src/flight/scene.js';
@@ -13,6 +13,28 @@ const signature = '1'.repeat(63) + 'A';
 const pool = (address, dex, base = mint) => ({
   attributes: { address },
   relationships: { base_token: { data: { id: 'solana_' + base } }, dex: { data: { id: dex } } },
+});
+
+test('Replay links keep the buyer threshold, wallet, second and isolated group together', () => {
+  const state = { at: 32, mode: 'buyers', minimum: 0.01, group: { time: 44, side: 'sell' }, selected: a };
+  const path = replayPath(mint, state);
+  const params = new URL(path, 'https://example.org').searchParams;
+  assert.equal(params.get('replay'), mint);
+  assert.equal(params.get('min'), '0.01');
+  assert.deepEqual(replayOptions(params, [{ address: a }]), state);
+  assert.equal(replayOptions(params, []).selected, null);
+  assert.equal(replayOptions(undefined, []).mode, 'holdings');
+  for (const min of ['-1', '1e300', 'NaN', '0.001']) {
+    params.set('min', min);
+    assert.equal(replayOptions(params, []).minimum, 0);
+  }
+  for (const mode of ['activity', 'holdings']) {
+    const path = replayPath(mint, { ...state, mode });
+    assert.ok(!path.includes('min='));
+    const decoded = replayOptions(new URLSearchParams('view=' + mode + '&min=1'), []);
+    assert.equal(decoded.mode, mode);
+    assert.equal(decoded.minimum, 0);
+  }
 });
 
 function swap(id, time, fields = {}) {
@@ -169,6 +191,7 @@ test('Replay isolates a second, rewinds to the group’s prior buy, and expires 
   assert.equal(previousBuy(frames, peak, sellers), 1);
   assert.equal(previousBuy(frames, 1, sellers), -1);
   const isolated = snapshot(frames, peak, sellers);
+  assert.equal(isolated.mode, 'activity');
   assert.deepEqual(isolated.nodes, [{ address: a, side: 'sell', usd: 12, active: true }]);
   assert.equal(isolated.trades.length, 2);
   assert.deepEqual(
@@ -216,6 +239,62 @@ test('Activity pins an expired selection without counting it or inventing trades
   const idle = snapshot(frames, 2, new Set([a]), a);
   assert.equal(idle.count, 0);
   assert.deepEqual(tradeGraph(idle, mint, 'TKN').links, []);
+});
+
+test('Buyers apply the inclusive floor per swap and sum excluded spend only for hidden wallets', () => {
+  const { frames } = timeline([
+    row(1, b, 'buy', 0.006), row(1, b, 'buy', 0.006),
+    row(1, a, 'buy', 0.001), row(1, c, 'buy', 1),
+    row(2, a, 'buy', 0.01), row(2, a, 'buy', 0.02), row(2, c, 'buy', 0.004),
+    row(2, d, 'sell', 1000),
+  ]);
+  const all = buyersSnapshot(frames, 1);
+  assert.deepEqual([all.mode, all.count, all.total, all.buys, all.excludedUsd], ['buyers', 3, 3, 7, 0]);
+  const shown = buyersSnapshot(frames, 1, null, 0.01);
+  assert.deepEqual([shown.count, shown.total, shown.buys, shown.usd, shown.excludedUsd], [2, 3, 3, 1.03, 0.012]);
+  assert.deepEqual(shown.nodes, [
+    { address: c, side: 'buy', usd: 1, buys: 1, active: false },
+    { address: a, side: 'buy', usd: 0.03, buys: 2, active: true },
+  ]);
+  assert.deepEqual(shown.trades.map((t) => t.usd), [0.02, 0.01]);
+  assert.deepEqual(buyersSnapshot(frames, 1, null, 2).nodes, []);
+  assert.deepEqual(buyersSnapshot(frames, 1), all);
+});
+
+test('Buyers count only past purchases, retain sellers across gaps and respect the isolated group', () => {
+  const { frames, firstBuys } = timeline([
+    row(1, c, 'sell', 4), row(2, a, 'buy', 1), row(2, b, 'buy', 2),
+    row(4000, a, 'sell', 7), row(4000, d, 'sell', 3), row(4001, d, 'buy', 5),
+  ]);
+  const sellers = groupAt(frames, { side: 'sell', time: 4000 });
+  assert.equal(buyersSnapshot(frames, 0).total, 0);
+  const earlier = buyersSnapshot(frames, 2, sellers);
+  assert.deepEqual(earlier.nodes, [{ address: a, side: 'buy', usd: 1, buys: 1, active: false }]);
+  assert.equal(earlier.total, 1);
+  assert.deepEqual(earlier.trades, []);
+  assert.deepEqual(buyersSnapshot(frames, 3, sellers).nodes.map((n) => n.address), [d, a]);
+  assert.equal(buyersSnapshot(frames, 1, sellers).nodes[0].active, true);
+  assert.deepEqual(fundingTargets(earlier, firstBuys), []);
+});
+
+test('Buyers show the full crowd in 3D and keep the same dots in place across thresholds and modes', () => {
+  const wallets = Array.from({ length: 1812 }, (_, i) => 'buyer' + i);
+  const { frames, positions } = timeline(wallets.map((id, i) => row(1, id, 'buy', i < 47 ? 1 : 0.002)));
+  const graph = (view) => tradeGraph(view, mint, 'TKN', 1.85);
+  const all = graph(buyersSnapshot(frames, 0));
+  const shown = graph(buyersSnapshot(frames, 0, null, 0.01));
+  assert.equal(all.buyers, true);
+  assert.equal(all.nodes.length, 1813);
+  assert.equal(shown.nodes.length, 48);
+  assert.deepEqual(all.links, []);
+  assert.deepEqual(routeIds(all), [all.root]);
+  assert.ok(all.nodes.filter((n) => n.tradeCurrent).length <= 6);
+  assert.ok(all.nodes[1].tradeSize > all.nodes.at(-1).tradeSize);
+  assert.equal(all.nodes[1].tradeSize, shown.nodes[1].tradeSize);
+  const point = (model) => layout(model, 1).get(wallets[0]);
+  assert.deepEqual(point(all), point(shown));
+  assert.deepEqual(point(all), point(graph(snapshot(frames, 0))));
+  assert.deepEqual(point(all), point(graph(holdingsSnapshot(frames, positions, 0))));
 });
 
 test('Holdings persist across gaps, shrink on partial sales, exit, re-enter and rewind', () => {

@@ -1,5 +1,39 @@
 import { infrastructure } from '../market.js';
 
+// Discrete USD stops make one cent reachable with a single key or a tap.
+export const MINIMUM_BUYS = [
+  0, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500,
+  1000, 2500, 5000, 10000, 25000, 50000, 100000,
+];
+
+export function replayOptions(params, trades) {
+  const side = params?.get('side');
+  const time = Number(params?.get('group'));
+  const selected = params?.get('wallet');
+  const view = params?.get('view');
+  const minimum = Number(params?.get('min'));
+  return {
+    at: Number(params?.get('at')) || undefined,
+    mode: ['buyers', 'activity'].includes(view) ? view : 'holdings',
+    minimum: view === 'buyers' && MINIMUM_BUYS.includes(minimum) ? minimum : 0,
+    group: ['buy', 'sell'].includes(side) && Number.isSafeInteger(time) && time > 0 ? { side, time } : null,
+    selected: selected && trades.some(t => t.address === selected) ? selected : null,
+  };
+}
+
+export function replayPath(mint, { at, mode, group, selected, minimum }) {
+  const params = new URLSearchParams({ replay: mint });
+  if (at) params.set('at', at);
+  if (mode) params.set('view', mode);
+  if (mode === 'buyers' && minimum) params.set('min', minimum);
+  if (group) {
+    params.set('side', group.side);
+    params.set('group', group.time);
+  }
+  if (selected) params.set('wallet', selected);
+  return '/?' + params;
+}
+
 // Frames are seconds with trades. Scrubbing skips idle periods rather than
 // inventing prices for missing history. The server returns oldest first.
 export function timeline(trades) {
@@ -108,7 +142,44 @@ export function snapshot(frames, index, group, selected) {
   if (selected && (!group || group.has(selected)) && !byAddress.has(selected)) {
     nodes.push({ address: selected, usd: 0, side: null, active: false, pinned: true });
   }
-  return { nodes, count: byAddress.size, trades: frameTrades(frame, group) };
+  return { mode: 'activity', nodes, count: byAddress.size, trades: frameTrades(frame, group) };
+}
+
+// Buyers measure purchase activity through this second, even after a sale.
+// Test each swap before summing so tiny buys cannot combine to pass the floor.
+export function buyersSnapshot(frames, index, group, minimum = 0) {
+  const wallets = new Map();
+  const trades = [];
+  let usd = 0, buys = 0, excludedUsd = 0;
+  for (let i = 0; i <= index; i++) {
+    for (const trade of frames[i].trades) {
+      if (trade.side !== 'buy' || (group && !group.has(trade.address))) continue;
+      let wallet = wallets.get(trade.address);
+      if (!wallet) {
+        wallet = { usd: 0, buys: 0, active: false, below: 0 };
+        wallets.set(trade.address, wallet);
+      }
+      if (trade.usd < minimum) {
+        wallet.below += trade.usd;
+        continue;
+      }
+      wallet.usd += trade.usd;
+      wallet.buys++;
+      wallet.active = i === index;
+      usd += trade.usd;
+      buys++;
+      if (wallet.active) trades.push(trade);
+    }
+  }
+  const nodes = [];
+  for (const [address, wallet] of wallets) {
+    // Excluded spend belongs only to wallets which disappear from the graph.
+    if (!wallet.buys) excludedUsd += wallet.below;
+    else nodes.push({ address, side: 'buy', usd: wallet.usd, buys: wallet.buys, active: wallet.active });
+  }
+  nodes.sort((a, b) => b.usd - a.usd);
+  trades.sort((a, b) => b.usd - a.usd);
+  return { mode: 'buyers', minimum, nodes, count: nodes.length, total: wallets.size, usd, buys, excludedUsd, trades };
 }
 
 function positionAt(history, index) {

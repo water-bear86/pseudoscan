@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getReplay, getReplayFunding } from './api.js';
 import { short } from './util.js';
-import { atTime, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot, previousBuy, snapshot, timeline } from './replay/model.js';
+import {
+  atTime, buyersSnapshot, fundingSnapshot, fundingTargets, groupAt, holdingsSnapshot,
+  MINIMUM_BUYS, previousBuy, replayPath, snapshot, timeline,
+} from './replay/model.js';
+import { WalletActions } from './WalletActions.jsx';
 import { createScene } from './flight/scene.js';
 import { positionLabel, tokens, tradeGraph } from './replay/scene.js';
 import './flight/flight.css';
@@ -96,11 +100,42 @@ function PriceStrip({ frames, index, peak, seek }) {
   );
 }
 
+const countText = (n) => n.toLocaleString('en-US');
+const minimumText = (n) => n < 1 && n > 0 ? usd.format(n) : '$' + countText(n);
+
+function BuyerFilter({ view, minimum, onChange }) {
+  const hidden = view.total - view.count;
+  const stop = MINIMUM_BUYS.indexOf(minimum);
+  return (
+    <div className="rp-filter">
+      <div className="rp-impact">
+        <span><b>{countText(view.count)}</b>{hidden > 0 && ' of ' + countText(view.total)}{' '}
+          {view.total === 1 ? 'buyer' : 'buyers'}</span>
+        {hidden > 0
+          ? <span>{countText(hidden)} hidden · <strong>{dollars(view.excludedUsd)}</strong> spent</span>
+          : <span>{countText(view.buys)} {view.buys === 1 ? 'buy' : 'buys'} · {dollars(view.usd)}</span>}
+      </div>
+      <div className="rp-threshold">
+        <label htmlFor="rp-minimum">Minimum buy</label>
+        <output htmlFor="rp-minimum">{minimumText(minimum)}</output>
+        <input id="rp-minimum" type="range" min={0} max={MINIMUM_BUYS.length - 1}
+          value={stop} style={{ '--level': 100 * stop / (MINIMUM_BUYS.length - 1) + '%' }}
+          aria-valuetext={(minimum ? minimumText(minimum) + ' per buy' : 'All buys') + ', ' + countText(view.count) + ' buyers'}
+          onChange={(event) => onChange(MINIMUM_BUYS[Number(event.target.value)])} />
+        <button aria-pressed={!minimum} onClick={() => onChange(0)}>All</button>
+        <button aria-pressed={minimum === 0.01} title="Only buys of at least one cent"
+          onClick={() => onChange(0.01)}>1¢</button>
+      </div>
+    </div>
+  );
+}
+
 const emptyBranches = new Set();
 const idle = () => {};
 
 function walletMetric(view, node) {
   if (view.mode === 'holdings') return positionLabel(node);
+  if (view.mode === 'buyers') return node.buys + (node.buys === 1 ? ' buy' : ' buys') + ' · ' + dollars(node.usd);
   return node.side ? 'Last ' + node.side + ' · ' + dollars(node.usd) + ' in 60s' : 'No swaps in 60s';
 }
 
@@ -211,10 +246,7 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
               <button onClick={() => onInspect(null)}>‹ All sources</button>
               <strong>{focused.service || 'Unlabelled sender'}</strong>
               <code>{focused.address}</code>
-              <a href={'https://solscan.io/account/' + focused.address} target="_blank" rel="noreferrer">
-                View on Solscan ↗
-              </a>
-              <button onClick={() => onWallet(focused.address)}>Explore wallet ↗</button>
+              <WalletActions address={focused.address} onWallet={onWallet} />
               {focused.batch && <small>Includes a multi-recipient payment.</small>}
               {focused.service && <small>Service customers may be unrelated.</small>}
             </div>
@@ -269,8 +301,11 @@ function FundingPanel({ funding, onInspect, onSelect, onClose, onWallet, onTrace
   );
 }
 
-function WalletScene({ view, mint, symbol, selected, onSelect, onMode, funding, onToggle, memory, resetRef, preview, onHover }) {
+function WalletScene({ view, time, mint, symbol, selected, onSelect, onMode, funding, onToggle, memory, resetRef, preview, onHover }) {
   const holdings = view.mode === 'holdings';
+  const buyers = view.mode === 'buyers';
+  const camera = memory.current.camera;
+  const firstBuild = useRef(true);
   const host = useRef(null);
   const scene = useRef(null);
   const select = useRef(onSelect);
@@ -332,13 +367,20 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, funding, 
     motion.addEventListener('change', reduce);
     return () => {
       motion.removeEventListener('change', reduce);
+      camera.pose = scene.current?.snapshot();
+      firstBuild.current = true;
       scene.current?.destroy();
       scene.current = null;
     };
-  }, [failed, model.root, memory, onHover]);
+  }, [failed, model.root, memory, onHover, camera]);
   useEffect(() => {
-    scene.current?.build(model, emptyBranches, spread);
-  }, [model, spread, failed]);
+    if (!scene.current) return;
+    scene.current.build(model, emptyBranches, spread);
+    if (firstBuild.current) {
+      firstBuild.current = false;
+      scene.current.restore(camera.pose);
+    }
+  }, [model, spread, failed, camera]);
   const focus = active && focused ? focused.address
     : preview && view.nodes.some((n) => n.address === preview) ? preview : selected;
   useEffect(() => {
@@ -366,7 +408,9 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, funding, 
       <div className="rp-tools" data-mode={view.mode}>
         <div className="rp-modes" role="group" aria-label="Replay view">
           <button aria-pressed={holdings} onClick={() => onMode('holdings')}>Holdings</button>
-          <button aria-pressed={!holdings} onClick={() => onMode('activity')}>Activity</button>
+          <button aria-pressed={view.mode === 'activity'} onClick={() => onMode('activity')}>Activity</button>
+          <button aria-pressed={buyers} onClick={() => onMode('buyers')}
+            title="Filter buying wallets by minimum purchase size">Buyers</button>
         </div>
         <button className="rp-funder-toggle" aria-pressed={active} onClick={onToggle}
           title="Check which visible holders received SOL from the same sender before buying">
@@ -376,7 +420,7 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, funding, 
           </svg>
           Shared funders
         </button>
-        {!holdings && <span className="rp-window">Last 60 seconds</span>}
+        {!holdings && <span className="rp-window">{buyers ? 'Through ' + clock(time) : 'Last 60 seconds'}</span>}
       </div>
       {failed ? (
         <div className="rp-fallback" role="status">
@@ -426,35 +470,45 @@ function WalletScene({ view, mint, symbol, selected, onSelect, onMode, funding, 
       )}
       {!failed && !view.count && !selected && (
         <p className="rp-empty">
-          {holdings ? 'No open positions from loaded swaps at this second.' : 'No group trades in the last 60 seconds.'}
+          {buyers ? view.total ? 'No matching buyers. Lower the minimum buy.' : 'No buys yet in these swaps.'
+            : holdings ? 'No open positions from loaded swaps at this second.' : 'No group trades in the last 60 seconds.'}
         </p>
       )}
     </div>
   );
 }
 
-function HolderList({ view, frame, onSelect, grouped, hovered, preview }) {
+function WalletList({ view, frame, onSelect, grouped, hovered, preview }) {
+  const buyers = view.mode === 'buyers';
+  const [limit, setLimit] = useState(100);
+  const list = useRef(null);
+  useEffect(() => {
+    if (!buyers) return;
+    list.current.scrollTop = 0;
+    setLimit(100);
+  }, [buyers, view.minimum]);
   useEffect(() => () => preview(null), [preview]);
   return (
-    <aside className="rp-tape" aria-label="Estimated top holders">
+    <aside className="rp-tape" aria-label={buyers ? 'Buying wallets' : 'Estimated top holders'}>
       <div className="rp-tapehead">
-        <h2>{grouped ? 'Group holdings' : 'Top 100 holders'}</h2>
+        <h2>{buyers ? 'Buying wallets' : grouped ? 'Group holdings' : 'Top 100 holders'}</h2>
         <time>{clock(frame.time)} UTC</time>
       </div>
       <p className="rp-estimate">
-        Estimated from loaded swaps only. Excludes opening balances and transfers.
+        {buyers ? 'Each dot is a wallet that made a qualifying buy by this second, even if it sold later. Size shows total qualifying spend.'
+          : 'Estimated from loaded swaps only. Excludes opening balances and transfers.'}
       </p>
       <div className="rp-cols rp-rank">
         <span>#</span>
         <span>Wallet</span>
-        <span>Est. tokens</span>
+        <span>{buyers ? 'Spent' : 'Est. tokens'}</span>
       </div>
-      <div className="rp-rows">
-        {view.nodes.map(({ address, side, rank, amount, active }) => (
+      <div className="rp-rows" ref={list}>
+        {(buyers ? view.nodes.slice(0, limit) : view.nodes).map(({ address, side, rank, amount, active, usd, buys }, i) => (
           <button
             key={address}
             className="rp-rank rp-holder"
-            title={address + ' · ' + tokenAmount.format(amount) + ' tokens'}
+            title={address + ' · ' + (buyers ? walletMetric(view, { buys, usd }) : tokenAmount.format(amount) + ' tokens')}
             onClick={() => onSelect(address)}
             onPointerEnter={(event) => { if (event.pointerType === 'mouse') preview(address); }}
             onPointerLeave={() => preview(null)}
@@ -463,13 +517,17 @@ function HolderList({ view, frame, onSelect, grouped, hovered, preview }) {
             data-highlight={address === hovered}
             data-current={active}
           >
-            <span>{rank}</span>
-            <code><i className={side} role="img" aria-label={'Last ' + side} />{short(address)}</code>
-            <span>{tokens(amount)}</span>
-            <i aria-hidden="true" className={'rp-bar ' + side} style={{ width: (100 * (amount / view.nodes[0].amount)) + '%' }} />
+            <span>{buyers ? i + 1 : rank}</span>
+            <code><i className={side} role="img" aria-label={buyers ? 'Buyer' : 'Last ' + side} />{short(address)}</code>
+            <span>{buyers ? dollars(usd) : tokens(amount)}</span>
+            <i aria-hidden="true" className={'rp-bar ' + side}
+              style={{ width: 100 * (buyers ? usd / (view.nodes[0].usd || 1) : amount / view.nodes[0].amount) + '%' }} />
           </button>
         ))}
-        {!view.count && <p>No open positions at this second. Try Activity to see recent trades.</p>}
+        {buyers && limit < view.count && (
+          <button className="rp-next" onClick={() => setLimit(limit + 100)}>Show more buyers</button>
+        )}
+        {!view.count && <p>{buyers ? 'No matching buys by this second.' : 'No open positions at this second. Try Activity to see recent trades.'}</p>}
       </div>
     </aside>
   );
@@ -500,13 +558,13 @@ function TradeList({ view, rows, selected, onSelect, onTrace, onWallet, frame, s
           <code>{selected}</code>
           {pin && (
             <span className="rp-pin">
-              Pinned · {walletMetric(view, pin)}
+              {view.mode !== 'buyers' && 'Pinned · '}{walletMetric(view, pin)}
               {pin.pinned && pin.rank ? ' · Outside top 100' : ''}
             </span>
           )}
           {view.mode === 'holdings' && <small>Estimates exclude opening balances and transfers.</small>}
-          <button onClick={() => onWallet(selected)}>Explore wallet ↗</button>
-          <small>All loaded swaps · supply held unknown</small>
+          <WalletActions address={selected} onWallet={onWallet} />
+          <small>{view.mode === 'buyers' ? 'Matching buys through ' + clock(frame.time) + ' UTC' : 'All loaded swaps · supply held unknown'}</small>
         </div>
       )}
       <div className="rp-cols">
@@ -559,6 +617,8 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
   const { frames, peak, positions, firstBuys } = useMemo(() => timeline(data.trades), [data]);
   const [mode, setMode] = useState(memory.current.mode || 'holdings');
   const holdings = mode === 'holdings';
+  const buyers = mode === 'buyers';
+  const [minimum, setMinimum] = useState(memory.current.minimum || 0);
   const [time, setTime] = useState(() => memory.current.at || frames[peak].time);
   const index = atTime(frames, time, peak);
   const frame = frames[index];
@@ -576,24 +636,25 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
   const resetRef = useRef(null);
   const replayRef = useRef(null);
   const members = useMemo(() => groupAt(frames, group), [frames, group]);
-  const selected = members && !members.has(wallet) ? null : wallet;
+  const pin = members && !members.has(wallet) ? null : wallet;
   const prior = useMemo(() => members ? previousBuy(frames, index, members) : -1, [frames, index, members]);
-  const view = useMemo(
-    () => holdings
-      ? holdingsSnapshot(frames, positions, index, members, selected)
-      : snapshot(frames, index, members, selected),
-    [holdings, frames, positions, index, members, selected],
-  );
+  const view = useMemo(() => {
+    if (buyers) return buyersSnapshot(frames, index, members, minimum);
+    if (holdings) return holdingsSnapshot(frames, positions, index, members, pin);
+    return snapshot(frames, index, members, pin);
+  }, [buyers, minimum, holdings, frames, positions, index, members, pin]);
+  const selected = buyers && pin && !view.nodes.some(n => n.address === pin) ? null : pin;
   const funding = useSharedFunding(data.mint, view, firstBuys, memory);
   const drawer = useRef(null);
   const walletRows = useMemo(
-    () => (selected ? data.trades.filter((t) => t.address === selected).reverse() : null),
-    [data, selected],
+    () => selected ? data.trades.filter(t => t.address === selected &&
+      (!buyers || (t.side === 'buy' && t.time <= frame.time && t.usd >= minimum))).reverse() : null,
+    [data, selected, buyers, frame.time, minimum],
   );
 
   useEffect(() => {
-    Object.assign(memory.current, { at: frame.time, selected, group, mode, speed, expanded });
-  }, [frame.time, selected, group, mode, speed, expanded, memory]);
+    Object.assign(memory.current, { at: frame.time, selected, group, mode, minimum, speed, expanded });
+  }, [frame.time, selected, group, mode, minimum, speed, expanded, memory]);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
     if (!direction) return;
@@ -647,11 +708,16 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
       return;
     }
     openHolder(address);
+    if (address && drawer.current?.offsetWidth) setExpanded(true);
   }
   function isolate(side) {
     select(null);
     setGroup(side ? { side, time: frame.time } : null);
     setExpanded(false);
+  }
+  function filterBuys(value) {
+    setDirection(0);
+    setMinimum(value);
   }
   function changeMode(next) {
     if (next !== mode) {
@@ -714,15 +780,9 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
     }
   }
   async function copy() {
-    const url = new URL('/', location.origin);
-    url.searchParams.set('replay', data.mint);
-    url.searchParams.set('at', frame.time);
-    url.searchParams.set('view', mode);
-    if (members) {
-      url.searchParams.set('side', group.side);
-      url.searchParams.set('group', group.time);
-    }
-    if (selected) url.searchParams.set('wallet', selected);
+    const url = new URL(replayPath(data.mint, {
+      at: frame.time, mode, minimum, selected, group: members ? group : null,
+    }), location.origin);
     try {
       await navigator.clipboard.writeText(url.href);
       setCopied(true);
@@ -745,12 +805,12 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
         ? 'That wallet group is outside the loaded history.'
         : data.warnings.join(' '));
   const panelName = funding.active ? 'Shared funders' : selected ? 'Wallet trades'
-    : !holdings ? 'This second' : members ? 'Group holdings' : 'Top 100 holders';
+    : buyers ? 'Buying wallets' : !holdings ? 'This second' : members ? 'Group holdings' : 'Top 100 holders';
   const { progress, focused, snapshot: evidence } = funding;
   const detail = funding.active
     ? progress ? (progress.phase === 'receipts' ? 'Receipts ' : 'Wallets ') + progress.checked + '/' + progress.total
       : funding.error ? 'Scan unavailable' : focused ? 'Receipts' : evidence.groups.length + (evidence.groups.length === 1 ? ' source' : ' sources')
-    : selected ? short(selected) : holdings ? visible + (visible === 1 ? ' wallet' : ' wallets')
+    : selected ? short(selected) : holdings || buyers ? countText(visible) + (visible === 1 ? ' wallet' : ' wallets')
       : view.trades.length + (view.trades.length === 1 ? ' trade' : ' trades');
   return (
     <section className="rp" aria-label="Market replay" ref={replayRef} tabIndex={-1}>
@@ -813,6 +873,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
         <WalletScene
           view={view}
           mint={data.mint}
+          time={frame.time}
           symbol={data.symbol}
           selected={selected}
           onSelect={selectNode}
@@ -824,47 +885,53 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
           preview={preview}
           onHover={setHovered}
         />
-        <div className="rp-key">
-          {funding.active ? (
-            <span className="rp-lines">◆ Direct SOL payments</span>
-          ) : (
-          <span>
-            <b className="buy">● Buy</b> <b className="sell">● Sell</b><span className="rp-last"> · last side</span>
-          </span>
-          )}
-          <span title={holdings
-            ? 'Top 100 open positions from loaded swaps. Opening balances and transfers are excluded. Bright dots traded this second.'
-            : 'Total USD traded in the last 60 seconds. Bright dots traded this second.'}>
-            {visible < view.count && (holdings ? 'Top ' : '') + visible + ' of '}
-            {view.count.toLocaleString('en-US')}<span className="rp-count-unit"> {view.count === 1 ? 'wallet' : 'wallets'}</span> ·{' '}
-            <span className="rp-by">size by </span>{holdings ? 'est. tokens' : '60s volume'}
-          </span>
-        </div>
-        <div className="rp-focus">
-          {members ? (
-            <>
+        {buyers ? (
+          <BuyerFilter view={view} minimum={minimum} onChange={filterBuys} />
+        ) : (
+          <div className="rp-key">
+            {funding.active ? (
+              <span className="rp-lines">◆ Direct SOL payments</span>
+            ) : (
               <span>
-                {members.size} {group.side === 'sell' ? 'seller' : 'buyer'}
-                {members.size === 1 ? '' : 's'} at <time>{clock(group.time)}</time>
+                <b className="buy">● Buy</b> <b className="sell">● Sell</b><span className="rp-last"> · last side</span>
               </span>
-              <button disabled={prior < 0} onClick={() => seek(prior)}>
-                {prior >= 0 ? '← Previous buy' : 'No earlier buy loaded'}
-              </button>
-              <button onClick={() => isolate(null)}>Clear</button>
-            </>
-          ) : (
-            <>
-              <span>Isolate</span>
-              <button className="buy" disabled={!frame.buys} onClick={() => isolate('buy')}>
-                {frame.buys} {frame.buys === 1 ? 'buy' : 'buys'}
-              </button>
-              <button className="sell" disabled={!frame.sells} onClick={() => isolate('sell')}>
-                {frame.sells} {frame.sells === 1 ? 'sell' : 'sells'}
-              </button>
-              <strong>{dollars(frame.usd)}</strong>
-            </>
-          )}
-        </div>
+            )}
+            <span title={holdings
+              ? 'Top 100 open positions from loaded swaps. Opening balances and transfers are excluded. Bright dots traded this second.'
+              : 'Total USD traded in the last 60 seconds. Bright dots traded this second.'}>
+              {visible < view.count && (holdings ? 'Top ' : '') + visible + ' of '}
+              {view.count.toLocaleString('en-US')}<span className="rp-count-unit"> {view.count === 1 ? 'wallet' : 'wallets'}</span> ·{' '}
+              <span className="rp-by">size by </span>{holdings ? 'est. tokens' : '60s volume'}
+            </span>
+          </div>
+        )}
+        {(!buyers || members) && (
+          <div className="rp-focus">
+            {members ? (
+              <>
+                <span>
+                  {members.size} {group.side === 'sell' ? 'seller' : 'buyer'}
+                  {members.size === 1 ? '' : 's'} at <time>{clock(group.time)}</time>
+                </span>
+                <button disabled={prior < 0} onClick={() => seek(prior)}>
+                  {prior >= 0 ? '← Previous buy' : 'No earlier buy loaded'}
+                </button>
+                <button onClick={() => isolate(null)}>Clear</button>
+              </>
+            ) : (
+              <>
+                <span>Isolate</span>
+                <button className="buy" disabled={!frame.buys} onClick={() => isolate('buy')}>
+                  {frame.buys} {frame.buys === 1 ? 'buy' : 'buys'}
+                </button>
+                <button className="sell" disabled={!frame.sells} onClick={() => isolate('sell')}>
+                  {frame.sells} {frame.sells === 1 ? 'sell' : 'sells'}
+                </button>
+                <strong>{dollars(frame.usd)}</strong>
+              </>
+            )}
+          </div>
+        )}
       </div>
       <div className="rp-inspector" data-expanded={expanded}>
         <button className="rp-drawer" ref={drawer} aria-expanded={expanded} aria-controls="rp-details"
@@ -878,8 +945,8 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace, bl
           {funding.active ? (
             <FundingPanel funding={funding} onInspect={inspectSource}
               onClose={toggleFunding} onSelect={openHolder} onWallet={onWallet} onTrace={trace} />
-          ) : holdings && !selected ? (
-            <HolderList view={view} frame={frame} onSelect={select} grouped={!!members}
+          ) : (holdings || buyers) && !selected ? (
+            <WalletList view={view} frame={frame} onSelect={select} grouped={!!members}
               hovered={hovered} preview={setPreview} />
           ) : (
             <TradeList

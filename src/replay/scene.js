@@ -41,12 +41,26 @@ export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
     degree: view.nodes.length, tradeCurrent: true,
   }];
   const links = [];
+  const buyers = view.mode === 'buyers';
   const density = Math.min(1, Math.sqrt(90 / Math.max(view.nodes.length, 1)));
   for (const node of view.nodes) {
     const { address, usd, amount, active, side, rank } = node;
     const buy = side === 'buy';
     const dir = buy ? 'in' : 'out';
     const point = position(address, stretch);
+    if (buyers) {
+      // One point per address. Keep the same log scale as the filter changes,
+      // and reserve automatic labels for the largest five buyers.
+      nodes.push({
+        id: address, ...identity(address), kind: 'wallet', side: 'in',
+        layer: Math.sign(point[0]), degree: 0, tradePosition: point,
+        tradeCurrent: nodes.length <= 5,
+        tradeSize: 11 + 8 * Math.min(6.5, Math.log10(1 + usd * 100)),
+        tradeColor: active ? '#59ffda' : usd < 0.01 ? '#269085' : '#2baf99',
+        metricLabel: (usd < 0.01 ? '<$0.01' : fmtUsd(usd)) + ' bought',
+      });
+      continue;
+    }
     const idlePin = holdings ? !rank : !side;
     // A running peak keeps scale stable when the largest wallet sells.
     const size = holdings
@@ -101,5 +115,5 @@ export function tradeGraph(view, mint, symbol, stretch = 1, funders = null) {
     }
   }
   // Never imply a route from one trader to another.
-  return { root, nodes, links, path: [root], events: [], tradeReplay: true };
+  return { root, nodes, links, path: [root], events: [], tradeReplay: true, buyers };
 }

@@ -245,7 +245,7 @@ test('path layers honor the route and place secondary branches without implying 
 });
 
 import { graphPointers, layout, routeIds } from '../src/flight/scene.js';
-import { createCameraRig, STEP, tourPoint, tourStop } from '../src/flight/camera.js';
+import { createCameraRig, STEP, tourPoint, tourStop, visiblePlane } from '../src/flight/camera.js';
 import { CubicBezierCurve3, PerspectiveCamera, LineCurve3, Vector3 } from 'three';
 
 function pointerHarness() {
@@ -428,6 +428,61 @@ function cameraTest(aspect = 1.6) {
   };
   return { camera, rig, state };
 }
+
+test('saved views resume at the visible camera pose during a pan, orbit, fit or flight', () => {
+  for (const aspect of [0.5, 1.6, 2.7]) {
+    for (const graphScale of [null, new Vector3(1, 0.75, 0.5)]) {
+      const { camera, rig, state } = cameraTest(aspect);
+      Object.assign(state, { pan: 86, elevation: 62, graphScale });
+      rig.orbit(70, -35);
+      rig.zoomBy(1.7);
+      for (const settings of [{}, { wide: true }, { wide: false, tour: 0.43 }, { tour: null }]) {
+        Object.assign(state, settings);
+        for (let i = 0; i < 12; i++) rig.update(state);
+        const saved = JSON.parse(JSON.stringify(rig.snapshot()));
+        const restored = cameraTest(aspect);
+        restored.state.graphScale = graphScale;
+        assert.equal(restored.rig.restore(restored.state, saved, !!graphScale), true);
+        restored.rig.update(restored.state);
+        camera.matrixWorld.elements.forEach((value, i) => {
+          assert.ok(Math.abs(restored.camera.matrixWorld.elements[i] - value) < 1e-8);
+        });
+        assert.equal(restored.state.pan, saved.pan);
+        assert.equal(restored.state.elevation, saved.elevation);
+      }
+    }
+  }
+});
+
+test('an invalid camera snapshot leaves the last valid pose intact', () => {
+  const { rig, state } = cameraTest();
+  rig.update(state);
+  const pose = rig.snapshot();
+  for (const invalid of [null, {}, { ...pose, yaw: NaN }, { ...pose, zoom: 0 }, { ...pose, pan: Infinity }]) {
+    assert.equal(rig.restore(state, invalid, false), false);
+    assert.deepEqual(rig.snapshot(), pose);
+  }
+});
+
+test('the minimap viewport follows the actual frustum through zoom and edge-on orbit', () => {
+  const { camera, rig, state } = cameraTest();
+  state.dragging = true;
+  state.pan = 100;
+  rig.zoomBy(3);
+  for (const dx of [0, Math.PI / 0.012, 50]) {
+    rig.orbit(dx, 0);
+    rig.update(state);
+    const clip = visiblePlane(camera, -500, 500, 144);
+    assert.ok(clip.length >= 3);
+    assert.ok(Math.min(...clip.map(p => p[0])) < state.pan);
+    assert.ok(Math.max(...clip.map(p => p[0])) > state.pan);
+    for (const [x, y] of clip) {
+      const p = new Vector3(x, y, 0).project(camera);
+      assert.ok(Math.abs(x) <= 500 && Math.abs(y) <= 144);
+      assert.ok(Math.abs(p.x) <= 1.000001 && Math.abs(p.y) <= 1.000001);
+    }
+  }
+});
 
 test('sustained flight has linear horizontal travel, locked framing and no banking', () => {
   for (const aspect of [0.48, 1.6, 2.7]) {

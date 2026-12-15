@@ -20,6 +20,7 @@ import { short, canon, idOf, fmtUsd, pnlClass } from './util.js';
 import { withLabels, lookupNames, flowIds, withName } from './flight/labels.js';
 import { inspectHolders, marketTargets, percent } from './market.js';
 import { reachableBranches } from './flight/graph.js';
+import { replayPath, replayOptions } from './replay/model.js';
 
 const ReplayView = lazy(() => import('./ReplayView.jsx'));
 const FlightView = lazy(() => import('./FlightView.jsx'));
@@ -31,18 +32,6 @@ const loadingMessages = {
   path: 'Searching for a link…',
   replay: 'Reading pool trades from CoinGecko…',
 };
-
-function replayPath(mint, { at, mode, group, selected }) {
-  const params = new URLSearchParams({ replay: mint });
-  if (at) params.set('at', at);
-  if (mode) params.set('view', mode);
-  if (group) {
-    params.set('side', group.side);
-    params.set('group', group.time);
-  }
-  if (selected) params.set('wallet', selected);
-  return '/?' + params;
-}
 
 const hostOf = (u) => {
   try {
@@ -110,6 +99,9 @@ export default function App() {
   const [branches, setBranches] = useState([]);
   const [center, setCenter] = useState('');
   const [generation, setGeneration] = useState(0);
+  // Scope camera and selection to a search, independent of branch or label updates.
+  const [walletMemory, setWalletMemory] = useState({});
+  const [pathMemory, setPathMemory] = useState({});
   const pathVersion = useRef(0);
   const search = useRef(null);
   const landingMotion = useRef({ seen: false, paused: false });
@@ -230,6 +222,7 @@ export default function App() {
     setExpandingPath(null);
     setPathScans([]);
     setPathResult(null);
+    setPathMemory({});
     setGraph(null);
     setSelected(null);
   }
@@ -250,6 +243,7 @@ export default function App() {
     setFunding(null);
     setTrail([]);
     setFlow(null);
+    setWalletMemory({});
     setBranches([]);
     setProfiles({});
     setMarket({ tokens: {}, wallets: {} });
@@ -284,7 +278,7 @@ export default function App() {
       ...origin, label: 'Token report', launchResult, funding, scroll: reportView.current?.scrollTop || 0,
     }];
     if (mode === 'path') return [{
-      ...origin, label: 'Find a link', pathResult, pathScans, graph, addrA, addrB, selectedId,
+      ...origin, label: 'Find a link', pathResult, pathScans, pathMemory, graph, addrA, addrB, selectedId,
     }];
     return [{ ...origin, label: 'Wallet graph' }];
   }
@@ -311,6 +305,7 @@ export default function App() {
     } else if (previous.mode === 'path') {
       clearPath();
       setPathResult(previous.pathResult);
+      setPathMemory(previous.pathMemory);
       setPathScans(previous.pathScans);
       setGraph(previous.graph);
       setAddrA(previous.addrA);
@@ -336,6 +331,7 @@ export default function App() {
       setAddr(address);
       clearMarket();
       setGeneration(id);
+      setWalletMemory({});
       setCenter(address);
       setBranches([]);
       setFlow(labeled);
@@ -422,15 +418,7 @@ export default function App() {
     try {
       const data = await getReplay(mint, 1, controller.signal);
       if (controller.signal.aborted) return;
-      const side = params?.get('side');
-      const time = Number(params?.get('group'));
-      const selected = params?.get('wallet');
-      replayMemory.current = {
-        at: Number(params?.get('at')) || undefined,
-        mode: params?.get('view') === 'activity' ? 'activity' : 'holdings',
-        group: ['buy', 'sell'].includes(side) && Number.isSafeInteger(time) && time > 0 ? { side, time } : null,
-        selected: selected && data.trades.some(t => t.address === selected) ? selected : null,
-      };
+      replayMemory.current = { ...replayOptions(params, data.trades), camera: {} };
       if (!params) window.history.replaceState(null, '', '/?replay=' + encodeURIComponent(mint));
       setMode('replay');
       setReplayQuery(mint);
@@ -658,7 +646,7 @@ export default function App() {
               </h1>
               <p>
                 {replayMode
-                  ? 'Follow Solana buys, sells and estimated holdings in 3D.'
+                  ? 'Filter buyers by trade size and replay Solana swaps in 3D.'
                   : mode === 'mint'
                     ? 'Check the launch signer against today’s top holders and trace the funding.'
                     : mode === 'path'
@@ -958,12 +946,13 @@ export default function App() {
               >
                 <FlightView
                   market={market}
+                  graphMemory={mode === 'path' ? pathMemory : walletMemory}
                   onFocusWallet={setFocusedWallet}
                   onProfitView={setProfitView}
                   onWallet={openWallet}
                   onMint={openMint}
                   cgKey={cgParam}
-                  key={mode === 'explore' ? center + ':' + generation : pathResult.path.join(':')}
+                  key={mode === 'explore' ? center + ':' + generation : 'link:' + pathVersion.current}
                   center={center}
                   flow={flow}
                   branches={branches}
@@ -1128,6 +1117,7 @@ function RugReport({ result, funding, onFunding, onVerify, onWallet, onTrace, on
   const [shareStatus, setShareStatus] = useState('');
   const reportUrl = location.origin + '/token/' + encodeURIComponent(mint);
   const [holderMap, setHolderMap] = useState(null);
+  const holderMemory = useRef({});
   const [profile, setProfile] = useState(result.profile || null);
   const address = useRef(null);
   const name = rugLabel(result.name);
@@ -1212,7 +1202,7 @@ function RugReport({ result, funding, onFunding, onVerify, onWallet, onTrace, on
     : [];
   return <>
     {holderMap && <Suspense fallback={<div role="status">Opening 3D map…</div>}>
-      <FlightView holders={{ mint, token: holderMap, signer: verified ? creator : null }}
+      <FlightView holders={{ mint, token: holderMap, signer: verified ? creator : null }} graphMemory={holderMemory.current}
         onClose={() => setHolderMap(null)} onWallet={onWallet} />
     </Suspense>}
     <article className="rug-report" hidden={!!holderMap}>

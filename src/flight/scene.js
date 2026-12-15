@@ -404,7 +404,10 @@ export function createScene(el, handlers) {
 
   let builtModel,
     builtExpanded,
-    spreadTarget = null;
+    spreadTarget = null,
+    updateMap = null,
+    buyerProjection = null,
+    buyerPoints = null;
 
   function build(model, expanded, spread) {
     const target = !model.trace && Number.isFinite(spread) ? clamp(spread, 0, 1) : null;
@@ -419,6 +422,7 @@ export function createScene(el, handlers) {
     else if (!sameMode || model.root !== builtModel?.root) spreadScale(target, group.scale);
     builtModel = model;
     builtExpanded = expanded;
+    buyerProjection = null;
     disposeGroup(group);
     disposeGroup(fixed);
     tracing = !!model.trace;
@@ -436,25 +440,34 @@ export function createScene(el, handlers) {
     // Replay keeps both arms pannable even when a filter empties one side.
     min = model.tradeReplay ? -1 : 0;
     max = model.tradeReplay ? 1 : 0;
-    parents = new Map(model.nodes.map((n) => [n.id, n.parent]));
-    const oldIds = new Set(points.map((n) => n.id));
+    parents = new Map();
+    const oldIds = model.tradeReplay ? null : new Set(points.map((n) => n.id));
     // Limit additive overexposure locally. A large distribution on one
     // side must not dim the handful of counterparties on the other side.
     const density = new Map();
-    for (const n of model.nodes) density.set(n.layer, (density.get(n.layer) || 0) + 1);
+    if (!model.buyers)
+      for (const n of model.nodes) density.set(n.layer, (density.get(n.layer) || 0) + 1);
     const brightness = new Map();
     points = model.nodes.map((n) => {
       const p = places.get(n.id);
+      if (n.parent) parents.set(n.id, n.parent);
       min = Math.min(min, n.layer);
       max = Math.max(max, n.layer);
       const home = n.id === model.root;
       const hub = expanded.has(n.id) || routeSet.has(n.id);
-      const light = clamp(56 / density.get(n.layer), 0.048, 1);
-      brightness.set(n.id, light);
-      const size = n.tradeSize ?? (home ? 105 : hub ? 56 : Math.min(48, 25 + Math.sqrt(n.degree) * 6) * light ** 0.37);
+      const light = model.buyers ? 1 : clamp(56 / density.get(n.layer), 0.048, 1);
+      if (model.links.length) brightness.set(n.id, light);
+      // Market values override the normal density-scaled radius. Keep their
+      // relative sizes intact without merging hundreds of glows into white.
+      const count = density.get(n.layer);
+      const dense = !model.tradeReplay && !tracing && !home && !hub && count > 160;
+      const size = n.tradeSize != null
+        ? n.tradeSize * (dense ? Math.max(0.25, (160 / count) ** 0.6) : 1)
+        : home ? 105 : hub ? 56 : Math.min(48, 25 + Math.sqrt(n.degree) * 6) * light ** 0.37;
       const color = n.tradeColor ?? (tracing && !home ? traceColor(n.layer < 0, n.possible) : colorOf(n));
-      return { ...n, p, size, home, hub, color, born: model.tradeReplay || oldIds.has(n.id) ? -10 : time };
+      return { ...n, p, size, home, hub, color, dense, born: model.tradeReplay || oldIds.has(n.id) ? -10 : time };
     });
+    buyerPoints = model.buyers ? new Map(points.map(n => [n.id, n])) : null;
     if (!tracing && (min > previousMin || max < previousMax))
       state.pan = clamp(state.pan, min * STEP, max * STEP);
     const segments = [],
@@ -571,7 +584,7 @@ export function createScene(el, handlers) {
     }
     devLinks = devSegments.length ? lineSet(group, devSegments, devColors, 1) : null;
     sprites = glow(group, points, beacon, 3);
-    if (root) {
+    if (root && !model.buyers) {
       const clouds = [];
       for (let i = 0; i < 2450; i++) {
         const angle = rand() * 2 * Math.PI,
@@ -604,7 +617,7 @@ export function createScene(el, handlers) {
     );
     const diamonds = [],
       fills = [];
-    for (const n of points) {
+    for (const n of model.buyers ? [] : points) {
       if ((tracing && n.home) || n.creator || n.brand || (!n.label && n.kind === 'wallet')) continue;
       for (const [x, y] of [
         [-1, 0],
@@ -647,7 +660,7 @@ export function createScene(el, handlers) {
       0.88,
     );
     cursor = glow(group, [{ p: zero, color: '#ffffff', size: 46 }], beacon, 6);
-    for (const n of points) {
+    for (const n of model.buyers ? [] : points) {
       if (tracing && n.home) {
         const marker = document.createElement('div');
         marker.className = 'map-mark home trace-origin';
@@ -697,8 +710,8 @@ export function createScene(el, handlers) {
       n.marker = marker;
       tags.append(marker);
     }
-    updateContrast();
-    tagEls = Array.from({ length: 19 }, () => {
+    if (!model.buyers) updateContrast();
+    tagEls = Array.from({ length: model.buyers ? 5 : 19 }, () => {
       const tag = document.createElement('div');
       tag.className = 'map-tag';
       tag.append(document.createElement('span'), document.createElement('small'));
@@ -737,11 +750,12 @@ export function createScene(el, handlers) {
         Math.abs(e.clientY - rect.top - tag.y) < tag.h / 2,
     );
     if (label) return label.node;
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
     let target = null,
-      dist = e.pointerType === 'touch' ? 25 : 17;
+      dist = (e.pointerType === 'touch' ? 25 : 17) ** 2;
     for (const n of points) {
       if (!n.visible || (state.devs && !n.creator)) continue;
-      const d = Math.hypot(e.clientX - rect.left - n.x, e.clientY - rect.top - n.y);
+      const d = (x - n.x) ** 2 + (y - n.y) ** 2;
       if (d < dist) {
         target = n;
         dist = d;
@@ -750,15 +764,39 @@ export function createScene(el, handlers) {
     return target;
   };
   function project() {
+    // The buyer cloud can contain thousands of addresses. Reuse their hit
+    // positions between camera moves, including while the pointer is moving.
+    let projectPoints = true;
+    let labels = points;
+    if (buyerPoints) {
+      const cached = buyerProjection;
+      if (cached && cached.width === width && cached.height === height &&
+          cached.depth === group.scale.z && cached.camera.equals(camera.matrixWorld)) {
+        if (cached.hover === hover && cached.focus === state.focus && cached.labels === state.labels) return;
+        projectPoints = false;
+        labels = cached.automatic.slice();
+        for (const id of [hover, state.focus]) {
+          const point = buyerPoints.get(id);
+          if (point && !labels.includes(point)) labels.push(point);
+        }
+      } else {
+        buyerProjection = {
+          width, height, depth: group.scale.z, camera: camera.matrixWorld.clone(),
+          automatic: points.filter(n => n.tradeCurrent || n.home),
+        };
+      }
+      Object.assign(buyerProjection, { hover, focus: state.focus, labels: state.labels });
+    }
     const candidates = [];
     const compact = width < 760;
-    for (const n of points) {
-      screen.copy(n.p).multiply(group.scale);
-      n.distance = screen.distanceTo(camera.position);
-      screen.project(camera);
-      n.x = ((screen.x + 1) * width) / 2;
-      n.y = ((1 - screen.y) * height) / 2;
-      n.visible = screen.z < 1 && screen.z > 0 && n.x > 0 && n.y > 0 && n.x < width && n.y < height;
+    for (const n of labels) {
+      if (projectPoints) {
+        screen.copy(n.p).multiply(group.scale);
+        screen.project(camera);
+        n.x = ((screen.x + 1) * width) / 2;
+        n.y = ((1 - screen.y) * height) / 2;
+        n.visible = screen.z < 1 && screen.z > 0 && n.x > 0 && n.y > 0 && n.x < width && n.y < height;
+      }
       if (!n.visible || (state.devs && !n.creator)) {
         if (n.marker) n.marker.hidden = true;
         continue;
@@ -772,6 +810,7 @@ export function createScene(el, handlers) {
       if (builtModel.tradeReplay && !n.tradeCurrent && !n.home && !n.active && !n.marker) continue;
       if (!n.active && !n.marker && (!state.labels || (state.identities && !n.name && !n.label)))
         continue;
+      n.distance = screen.copy(n.p).multiply(group.scale).distanceTo(camera.position);
       // Sort independently of camera position, so labels do not trade places
       // just because the camera crossed their midpoint.
       let priority = 0;
@@ -876,6 +915,7 @@ export function createScene(el, handlers) {
       const tag = tagEls[i++];
       const cls =
         'map-tag' +
+        (n.dense ? ' dense' : '') +
         (n.home ? ' home' : '') +
         (n.fundingSource ? ' funder' : '') +
         (active ? ' hot' : '') +
@@ -890,7 +930,7 @@ export function createScene(el, handlers) {
       place(tag, x, y);
       tag.style.setProperty('--tone', n.color);
       shown.push({ x, y, w, h, node: n });
-      if (i >= (compact ? 5 : width < 1024 ? 10 : 16)) break;
+      if (i >= (buyerPoints ? (compact ? 3 : 5) : compact ? 5 : width < 1024 ? 10 : 16)) break;
     }
     for (; i < tagEls.length; i++) tagEls[i].hidden = true;
   }
@@ -916,6 +956,7 @@ export function createScene(el, handlers) {
       route,
       graphScale: spreadTarget === null ? null : group.scale,
     });
+    updateMap?.();
     dust.position.x = camera.position.x * 0.82;
     const size = (height * px) / (2 * Math.tan((camera.fov * Math.PI) / 360));
     for (const obj of [dust, sprites, sparks, core, cursor]) {
@@ -959,7 +1000,8 @@ export function createScene(el, handlers) {
     }
     const radii = sprites.geometry.attributes.radius;
     // Hover, selection and playback are independent of the camera target.
-    const target = points.find((n) => n.id === picked && (!state.devs || n.creator));
+    const target = buyerPoints ? buyerPoints.get(picked) :
+      points.find((n) => n.id === picked && (!state.devs || n.creator));
     ring.visible = highlight.visible = !!target;
     if (target) {
       if (tracing && selection !== picked) {
@@ -976,7 +1018,7 @@ export function createScene(el, handlers) {
       highlight.position.copy(ring.position);
       highlight.material.uniforms.intensity.value = 0.33;
     }
-    if (selection !== picked || !state.reduced) {
+    if (selection !== picked || (!state.reduced && !builtModel.tradeReplay)) {
       points.forEach((n, i) => {
         const age = state.reduced ? 1 : clamp((time - n.born) * 2.2, 0, 1);
         radii.setX(i, n.size * (n.id === picked ? 1.32 : 1) * (1 - (1 - age) ** 3));
@@ -1079,6 +1121,36 @@ export function createScene(el, handlers) {
   raf = requestAnimationFrame(animate);
   return {
     build,
+    snapshot() {
+      return rig.snapshot() ?? { pan: state.pan, elevation: state.elevation, yaw: 0, pitch: 0, zoom: 1 };
+    },
+    restore(pose) {
+      if (!rig.restore(state, pose, spreadTarget !== null)) return false;
+      lastLayer = clamp(Math.round(state.pan / STEP), min, max);
+      handlers.layer(lastLayer);
+      return true;
+    },
+    jump(x, y) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      handlers.manual();
+      state.pan = clamp(x, min * STEP - 40, max * STEP + 40);
+      state.elevation = clamp(y, -135, 135);
+    },
+    watchMap(draw) {
+      const matrix = new T.Matrix4();
+      let scale, aspect, focus;
+      const refresh = () => {
+        if (scale === group.scale.y && aspect === camera.aspect && focus === state.focus &&
+            matrix.equals(camera.matrixWorld)) return;
+        matrix.copy(camera.matrixWorld);
+        scale = group.scale.y;
+        aspect = camera.aspect;
+        focus = state.focus;
+        draw(camera, rig.snapshot(), scale, focus);
+      };
+      updateMap = refresh;
+      return () => { if (updateMap === refresh) updateMap = null; };
+    },
     stopAt(progress) {
       return tourStop(route, progress);
     },
@@ -1114,6 +1186,7 @@ export function createScene(el, handlers) {
       }
     },
     destroy() {
+      updateMap = null;
       cancelAnimationFrame(raf);
       observer.disconnect();
       for (const [name, fn] of Object.entries(events)) canvas.removeEventListener(name, fn);

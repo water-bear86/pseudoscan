@@ -44,7 +44,7 @@
   border-radius:3px;padding:0 3px;color:#dbe8f2;}
 .rp-scene .map-tag small {color:#bbd0df;}
 .rp-tools {position:absolute;top:9px;left:50%;transform:translateX(-50%);display:grid;grid-template-columns:auto auto;gap:8px;}
-.rp-tools[data-mode=activity] .rp-funder-toggle {visibility:hidden}
+.rp-tools:not([data-mode=holdings]) .rp-funder-toggle {visibility:hidden}
 .rp-window,.rp-funder-toggle {grid-area:1 / 2}
 .rp-window {margin:auto;color:#a9c1d4;font-size:13px;white-space:nowrap}
 .rp .rp-funder-toggle {color:var(--fund);gap:7px;font-size:14px;border-color:#514366;background:#181528;}
@@ -87,6 +87,29 @@
 .rp-tip span {margin-left:8px; font:15px var(--mono)}
 
 .rp-empty {position:absolute; left:5%; bottom:8%; width:90%; text-align:center; pointer-events:none; color:#c5d6e8;}
+.rp-filter {padding:0 24px 16px;color:#a9c3d3;width:100%;max-width:780px;margin-inline:auto}
+.rp-impact,.rp-threshold {display:flex;align-items:center;gap:10px;}
+.rp-impact {justify-content:space-between;font-size:15px;min-height:22px;margin-bottom:7px;}
+.rp-impact>span:last-child {text-align:right;}
+.rp-impact b,.rp-impact strong {font:20px var(--mono);color:var(--mint);}
+.rp-impact strong {color:white;}
+.rp-threshold label {color:#e6f2f9;cursor:pointer;}
+.rp-threshold output {font:18px var(--mono);color:var(--mint);width:8ch;}
+.rp-threshold input {
+  flex:1;min-width:0;margin:0 6px;height:34px;cursor:ew-resize;accent-color:var(--mint);
+  appearance:none;
+  background:linear-gradient(to right,var(--mint) var(--level),#254151 var(--level)) center / 100% 5px no-repeat;
+}
+.rp-threshold input::-webkit-slider-thumb {
+  appearance:none;width:16px;height:16px;border-radius:50%;background:var(--mint);
+  box-shadow:0 0 10px #60ffe04a;
+}
+.rp-threshold input::-moz-range-thumb {
+  width:16px;height:16px;border:0;border-radius:50%;background:var(--mint);
+  box-shadow:0 0 10px #60ffe04a;
+}
+.rp-threshold button {min-width:46px;padding-inline:8px;}
+.rp-threshold button[aria-pressed=true] {color:var(--mint);background:#10312f;border-color:#307363;}
 .rp-key {padding:0 24px 12px; font-size:14px; color:#9cb2c8}
 .rp-key b {font-weight:400; margin-right:9px}
 .rp-key>span:last-child {text-align:right}
@@ -105,7 +128,6 @@
 .rp-tapehead button {width:30px; min-height:30px; padding:0}
 .rp-account {padding:0 16px 14px; display:grid; gap:10px;}
 .rp-account code {font-size:17px;overflow-wrap:anywhere;user-select:all;}
-.rp-account button {color:var(--mint);background:#10312f;border-color:#214840;}
 .rp-account small {color:#9eb3c5;font-size:13px;}
 .rp-estimate {font-size:14px;color:#b1c5d4;margin:0;padding:0 16px 15px;line-height:1.35;}
 .rp-pin {font:16px var(--mono);color:var(--mint);}
@@ -144,7 +166,7 @@
   justify-content:space-between;gap:6px;padding:10px 16px;}
 .rp-scan {background:#181628;color:var(--fund);font-size:14px;flex-wrap:wrap;border-block:1px solid #392c51;}
 .rp-scan progress {width:100%;height:5px;accent-color:var(--fund);}
-.rp-scan button,.rp-origin button {font-size:14px;padding:0 8px;min-height:30px;}
+.rp-scan button,.rp-origin>button {font-size:14px;padding:0 8px;min-height:30px;}
 .rp-scan button {color:var(--fund);border-color:#544268;background:#231f35;}
 .rp-coverage {flex-wrap:wrap;justify-content:start;gap:5px 12px;color:#ffc387;font-size:13px;}
 .rp-coverage:empty {display:none;}
@@ -158,8 +180,7 @@
 .rp-origin {display:grid;gap:9px;padding:14px 16px;}
 .rp-origin code {overflow-wrap:anywhere;user-select:all;font-size:16px;}
 .rp-origin strong {font:17px var(--ui);color:var(--fund);}
-.rp-origin button:first-child {justify-self:start;}
-.rp-origin button:last-of-type {color:var(--mint);}
+.rp-origin>button:first-child {justify-self:start;}
 .rp-payment {border-bottom:1px solid #243241;padding:6px 12px;flex-wrap:wrap;}
 .rp-payment button {display:grid;justify-items:start;gap:3px;min-height:46px;padding:4px;
   font:13px var(--ui);color:#adc2d5;background:transparent;border:none;}
@@ -168,9 +189,8 @@
 .rp-payment code {color:#f3f8ff;}
 .rp-method,.rp-funding .rp-rows p.rp-caution {font-size:13px;color:#afc3d4;line-height:1.4;
   padding:8px 16px;margin:0;}
-.rp-method summary,.rp-origin a {color:var(--fund);cursor:pointer;font-size:14px;}
+.rp-method summary,.rp-origin>a {color:var(--fund);cursor:pointer;font-size:14px;}
 .rp-method[open] summary {margin-bottom:6px;}
-.rp-origin a {width:max-content;}
 .rp-funding .rp-rows p.rp-caution {padding-top:0;padding-bottom:12px;}
 .rp-funding .rp-source[data-shown=true] {box-shadow:inset 2px 0 #bd86ee;background:#20183170;}
 .rp-funding .rp-source:hover:not(:disabled) {background:#302544;}
@@ -251,7 +271,7 @@
   .rp-hint {font-size:13px;bottom:6px;}
   .rp-camera input {height:32px;}
 }
-@media(max-width:1080px) {
+@media(max-width:1120px) {
   .rp-orbit {margin-top:50px;}
   .rp-tools {top:-44px;}
 }
@@ -420,6 +440,32 @@
   .rp-key {padding-inline:8px;gap:5px;}
   .rp-key b {margin-right:3px;}
   #rp-details {height:calc(100dvh - 102px - env(safe-area-inset-bottom));}
+}
+@media(max-width:559px), (max-height:520px) and (max-width:1100px) {
+  .rp-filter {padding:0 12px 8px;}
+  .rp-impact {font-size:13px;min-height:20px;margin-bottom:4px;gap:5px;}
+  .rp-impact b,.rp-impact strong {font-size:16px;}
+  .rp-threshold {font-size:14px;gap:5px;}
+  .rp-threshold output {font-size:15px;width:auto;min-width:5ch;}
+  .rp-threshold input {margin-inline:2px;}
+  .rp-threshold button {min-height:38px;min-width:38px;font-size:14px;padding-inline:5px;}
+  .rp-tools {gap:4px;}
+  .rp-modes button,.rp .rp-funder-toggle {font-size:13px;padding-inline:7px;}
+}
+@media(max-width:375px), (max-height:520px) and (max-width:740px) {
+  .rp-filter {padding:0 8px 4px;}
+  .rp-impact {min-height:18px;margin-bottom:2px;}
+  .rp-impact,.rp-threshold {font-size:12px;gap:4px;}
+  .rp-impact b,.rp-impact strong {font-size:15px;}
+  .rp-tools .rp-funder-toggle svg {display:none}
+  .rp-modes button,.rp .rp-funder-toggle,.rp-window {font-size:12px;padding-inline:5px;}
+}
+@media(max-width:559px) and (max-height:630px) {
+  .rp-threshold button {min-height:34px;}
+  .rp-orbit:has([data-mode=buyers]) {min-height:144px;}
+}
+@media(forced-colors:active) {
+  .rp-threshold input, .rp-threshold input::-webkit-slider-thumb {appearance:auto;}
 }
 @media(prefers-reduced-motion:no-preference) {
   .rp-hint {animation:rp-fade 6s both}

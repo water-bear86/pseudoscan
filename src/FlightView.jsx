@@ -7,6 +7,8 @@ import { inspectHolders, holderModel, percent, SOL, marketModel, relationshipVal
 import { KNOWN_MINT } from '../server/transfers.js';
 import { makeGraph, traceGraph, unitString, combine, collapseFlow, developerTransfers } from './flight/graph.js';
 import { createScene, routeIds, createLandingFlight, drawLandingStill } from './flight/scene.js';
+import { Minimap } from './flight/Minimap.jsx';
+import { WalletActions } from './WalletActions.jsx';
 import './flight/flight.css';
 
 const paths = {
@@ -23,7 +25,6 @@ const paths = {
   play: 'M6 3 21 12 6 21Z',
   pause: 'M6 4h4v16H6zm8 0h4v16h-4z',
   orbit: 'M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6M3 18C-2 12 18 0 21 6S6 24 3 18Z',
-  copy: 'M9 9h11v12H9zM15 6V3H4v12h2',
   clock: 'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18M12 7v5l4 2',
   route: 'M4 5h11a4 4 0 0 1 0 8H9a3 3 0 0 0 0 6h11m-3-3 3 3-3 3',
   expand: 'M4 12h16M12 4v16',
@@ -286,14 +287,28 @@ function AccountName({ node }) {
   );
 }
 
-function HolderMap({ holders: { mint, token, signer }, onClose, onWallet }) {
+// Capture before the scene's passive cleanup. Restore once after its first
+// build so later branch expansions and name updates never move the camera.
+function useViewMemory(scene, memory, controls) {
+  useLayoutEffect(() => {
+    if (memory) Object.assign(memory, controls);
+  });
+  useLayoutEffect(() => () => {
+    if (memory && scene.current) memory.pose = scene.current.snapshot();
+  }, [scene, memory]);
+  useEffect(() => {
+    if (memory?.pose) scene.current?.restore(memory.pose);
+  }, [scene, memory]);
+}
+
+function HolderMap({ holders: { mint, token, signer }, onClose, onWallet, graphMemory }) {
   const el = useRef(null);
   const scene = useRef(null);
   const model = useMemo(() => holderModel(mint, token, signer), [mint, token, signer]);
   const { rows, total } = inspectHolders(token, signer);
-  const [selected, select] = useState(rows[0]?.address);
+  const [selected, select] = useState(graphMemory?.selected === undefined ? rows[0]?.address : graphMemory.selected);
   const [missing, setMissing] = useState(false);
-  const [orbit, setOrbit] = useState(true);
+  const [orbit, setOrbit] = useState(graphMemory?.orbit ?? true);
   const active = rows.find(h => h.address === selected);
   const close = useRef(onClose);
   close.current = onClose;
@@ -316,6 +331,7 @@ function HolderMap({ holders: { mint, token, signer }, onClose, onWallet }) {
     } catch { setMissing(true); }
     return () => { window.removeEventListener('keydown', escape); scene.current?.destroy(); };
   }, [mint, model]);
+  useViewMemory(scene, graphMemory, { selected, orbit });
   useEffect(() => { scene.current?.set({ focus:selected, orbit }); }, [selected, orbit]);
   return (
     <section className="space-map holdings-map" aria-label="3D holdings">
@@ -337,8 +353,7 @@ function HolderMap({ holders: { mint, token, signer }, onClose, onWallet }) {
         {active && <div className="hold-inspect">
           <div><b>{active.infrastructure?.name || (signer === selected ? 'Signed creator' : short(selected))}</b>
           <small>#{active.rank} · {percent(active.percentage)} of supply {active.valueUsd != null && ' · ' + fmtUsd(active.valueUsd)}</small></div>
-          <a href={'https://solscan.io/account/' + selected} target="_blank" rel="noreferrer">Solscan ↗</a>
-          <button onClick={() => { onClose(); onWallet(selected); }}>Explore wallet</button>
+          <WalletActions address={selected} onWallet={(address) => { onClose(); onWallet(address); }} />
         </div>}
         <div className="hold-ranks">
           {rows.map(h => <button key={h.address} aria-pressed={h.address === selected} onClick={() => select(h.address)}
@@ -407,6 +422,7 @@ export default function FlightView(props) {
 
 function WalletView({
   market, onFocusWallet, onProfitView, onWallet, cgKey,
+  graphMemory,
   onTrace,
   center,
   flow,
@@ -428,22 +444,21 @@ function WalletView({
     latest = useRef(null);
   const busy = useRef(false);
   const [pending, setPending] = useState(null);
-  const [picked, pick] = useState(null);
-  const [devs, setDevs] = useState(false);
-  const [budget, setBudget] = useState(16);
+  const [picked, pick] = useState(graphMemory?.picked ?? null);
+  const [devs, setDevs] = useState(graphMemory?.devs ?? false);
+  const [budget, setBudget] = useState(graphMemory?.budget ?? 16);
   const [note, setNote] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [wide, setWide] = useState(false);
-  const [identities, setIdentities] = useState(false);
-  const [orbit, setOrbit] = useState(false);
-  const [labels, setLabels] = useState(true);
+  const [wide, setWide] = useState(graphMemory?.wide ?? false);
+  const [identities, setIdentities] = useState(graphMemory?.identities ?? false);
+  const [orbit, setOrbit] = useState(graphMemory?.orbit ?? false);
+  const [labels, setLabels] = useState(graphMemory?.labels ?? true);
   const [reduced, setReduced] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [mode, setMode] = useState('tour');
+  const [mode, setMode] = useState(graphMemory?.mode ?? 'tour');
   const [playing, setPlaying] = useState(false);
-  const [started, setStarted] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [speed, setSpeed] = useState(1);
-  const [spread, setSpread] = useState(0.4);
+  const [started, setStarted] = useState(graphMemory?.started ?? false);
+  const [progress, setProgress] = useState(graphMemory?.progress ?? 0);
+  const [speed, setSpeed] = useState(graphMemory?.speed ?? 1);
+  const [spread, setSpread] = useState(graphMemory?.spread ?? 0.4);
   const [choice, setChoice] = useState('');
   const [showList, setShowList] = useState(false);
   const [side, setSide] = useState(0);
@@ -459,8 +474,8 @@ function WalletView({
           ]),
     [center, flow, branches, graph, path],
   );
-  const [lens, setLens] = useState('flow');
-  const [holderMap, setHolderMap] = useState(null);
+  const [lens, setLens] = useState(graphMemory?.lens ?? 'flow');
+  const [holderMap, setHolderMap] = useState(graphMemory?.holderMap ?? null);
   const values = useMemo(() => relationshipValues(flow, branches, graph, market), [flow, branches, graph, market]);
   const model = useMemo(() => marketModel(profileGraph(base, profiles), values, market, lens),
     [base, profiles, values, market, lens]);
@@ -594,8 +609,11 @@ function WalletView({
       scene.current?.home();
     }
   }
+  function traceTransfer(signature) {
+    setPlaying(false);
+    onTrace(signature);
+  }
   function select(id) {
-    setCopied(false);
     if (id) setPlaying(false);
     pick(id);
     setShowList(false);
@@ -662,6 +680,9 @@ function WalletView({
   useEffect(() => {
     scene.current?.build(model, expanded, spread);
   }, [model, expanded, spread]);
+  useViewMemory(scene, graphMemory, {
+    picked, devs, budget, wide, identities, orbit, labels, mode, started, progress, speed, spread, lens, holderMap,
+  });
   useEffect(() => {
     scene.current?.set({
       wide,
@@ -722,6 +743,14 @@ function WalletView({
     () => (selected?.creator?.label ? developerTransfers(model, selected.id) : []),
     [model, selected],
   );
+  const sampled = useMemo(() => {
+    if (!selected) return null;
+    const matches = (event) => (event.source === selected.id || event.target === selected.id) &&
+      /^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(event.sig);
+    return currentEvent && matches(currentEvent) ? currentEvent : model.events.findLast(matches);
+  }, [model.events, selected, currentEvent]);
+  const traceLabel = sampled && (sampled === currentEvent ? 'Trace highlighted transfer' : 'Trace latest sampled transfer');
+  const branchLabel = pending === active?.id ? 'Expanding…' : canFold ? 'Collapse branch' : 'Expand branches';
   const branchEdges = selected
     ? model.links.filter((l) => l.source === selected.id || l.target === selected.id)
     : [];
@@ -828,11 +857,12 @@ function WalletView({
             const token = result.tokens[mint];
             if (!current() || !token?.topHolders?.length) return false;
             manual();
-            setHolderMap({ mint, token });
+            setHolderMap({ mint, token, memory: {} });
             return true;
           }} />
       </div>
-      {holderMap && <HolderMap holders={holderMap} onClose={() => setHolderMap(null)} onWallet={onWallet} />}
+      {holderMap && <HolderMap holders={holderMap} graphMemory={holderMap.memory}
+        onClose={() => setHolderMap(null)} onWallet={onWallet} />}
       <div className="map-tools">
         <Tool
           icon="plus"
@@ -947,23 +977,35 @@ function WalletView({
             </b>
             <Tool title="Close" icon="close" onClick={() => pick(null)} />
           </div>
+          <code>{active.id}</code>
+          <WalletActions address={active.id}>
+            {!origin && (
+              <button
+                type="button" className="map-expand wallet-primary" aria-label={branchLabel} title={branchLabel}
+                disabled={!!pending || loading}
+                onClick={() => {
+                  if (canFold) collapse(active.id);
+                  else {
+                    manual();
+                    expand(active.id);
+                  }
+                }}
+              >
+                <Icon name={canFold ? 'minus' : 'plus'} size={17} />
+                {pending === active.id ? 'Loading' : canFold ? 'Collapse' : 'Expand'}
+              </button>
+            )}
+            {sampled && (
+              <button type="button" className={origin ? 'wallet-primary' : undefined}
+                aria-label={traceLabel} title={traceLabel + ' · ' + new Date(sampled.blockTime * 1000).toUTCString()}
+                disabled={loading} onClick={() => traceTransfer(sampled.sig)}>
+                <Icon name="route" size={17} />
+                Trace
+              </button>
+            )}
+          </WalletActions>
           <div className="map-row">
-            <code>{active.id}</code>
-            <Tool
-              title="Copy address"
-              icon="copy"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(active.id);
-                  setCopied(true);
-                } catch {
-                  setNote('Select the address to copy it.');
-                }
-              }}
-            />
-          </div>
-          <div className="map-row">
-            <small>{copied ? 'Copied' : active.kind + ' · ' + active.degree + ' connections'}</small>
+            <small>{origin ? 'Origin wallet' : active.kind} · {active.degree} {active.degree === 1 ? 'connection' : 'connections'}</small>
             <a
               href={'https://explorer.solana.com/address/' + encodeURIComponent(active.id)}
               target="_blank"
@@ -983,22 +1025,6 @@ function WalletView({
                 <span className={'stat-v ' + pnlClass(value)}>{fmtUsd(value)}</span></div>;
             })}
           </div>}
-          <button
-            className="map-expand"
-            disabled={!!pending || origin || loading}
-            onClick={() => {
-              if (canFold) collapse(active.id);
-              else {
-                manual();
-                expand(active.id);
-              }
-            }}
-          >
-            {!origin && pending !== active.id && <Icon name={canFold ? 'minus' : 'plus'} size={16} />}
-            {pending === active.id
-              ? 'Expanding…'
-              : origin ? 'Origin wallet' : canFold ? 'Collapse branch' : 'Expand branches'}
-          </button>
           {active.source && !active.creator && (
             <div className="map-row">
               <small>
@@ -1008,11 +1034,6 @@ function WalletView({
                     ? 'Account owned by this program'
                     : active.source}
               </small>
-              {(active.source === 'Solscan' || active.source === 'Solscan profile') && (
-                <a target="_blank" rel="noreferrer" href={'https://solscan.io/account/' + active.id}>
-                  Solscan ↗
-                </a>
-              )}
             </div>
           )}
           {active.creator?.label && <CreatorDetails profile={active.creator} />}
@@ -1034,7 +1055,7 @@ function WalletView({
                     {amount} ↗
                   </a>
                 </div>
-                <button className="trace-event" disabled={loading} onClick={() => onTrace(event.sig)}>
+                <button className="trace-event" disabled={loading} onClick={() => traceTransfer(event.sig)}>
                   Trace transaction →
                 </button>
                 <small>
@@ -1125,6 +1146,7 @@ function WalletView({
           </div>
         </nav>
       )}
+      {openCount > 0 && <Minimap scene={scene} model={model} />}
       <div className="map-controls">
         <div className="map-hint" role="status">
           {pending
@@ -1237,13 +1259,13 @@ function TraceLink({ id, type = 'tx', children }) {
   );
 }
 
-function TraceMap({ model, selected, select, onFallback }) {
+function TraceMap({ model, selected, select, onFallback, memory }) {
   const host = useRef(null);
   const scene = useRef(null);
   const latest = useRef(null);
-  const [wide, setWide] = useState(true);
-  const [tour, setTour] = useState(null);
-  const [following, setFollowing] = useState(false);
+  const [wide, setWide] = useState(memory.wide ?? true);
+  const [tour, setTour] = useState(memory.tour ?? null);
+  const [following, setFollowing] = useState(memory.following ?? false);
   const [playing, setPlaying] = useState(false);
   const reduced = useRef(matchMedia('(prefers-reduced-motion: reduce)').matches);
   function manual() {
@@ -1286,6 +1308,7 @@ function TraceMap({ model, selected, select, onFallback }) {
   useEffect(() => {
     scene.current?.build(model, new Set([model.root]));
   }, [model]);
+  useViewMemory(scene, memory, { wide, following, tour });
   useEffect(() => {
     scene.current?.set({ wide, focus: selected, reduced: reduced.current, tour: following ? tour : null });
   }, [selected, wide, following, tour, model]);
@@ -1466,6 +1489,7 @@ function TransactionView({
 }) {
   const saved = traceMemory?.current;
   const initial = saved && saved.signature === trace.signature && saved.rpcUrl === rpcUrl ? saved : null;
+  const [mapMemory] = useState(() => initial?.mapMemory ?? {});
   const [searches, setSearches] = useState(initial?.searches ?? {});
   const [selected, select] = useState(initial?.selected ?? null);
   const [query, setQuery] = useState(initial?.query ?? '');
@@ -1480,9 +1504,9 @@ function TransactionView({
     // Requests owned by this view cannot finish after a receipt jump.
     const settled = Object.entries(searches).filter(([, result]) => !result.loading);
     traceMemory.current = {
-      signature: trace.signature, rpcUrl, selected, query, searches: Object.fromEntries(settled),
+      signature: trace.signature, rpcUrl, selected, query, mapMemory, searches: Object.fromEntries(settled),
     };
-  }, [traceMemory, trace.signature, rpcUrl, selected, searches, query]);
+  }, [traceMemory, trace.signature, rpcUrl, selected, searches, query, mapMemory]);
   useEffect(() => {
     if (endpoint.current !== rpcUrl) {
       current.current++;
@@ -1601,7 +1625,7 @@ function TransactionView({
       <div className="trace-visual">
         <div className="map-sky" />
         {spatial ? (
-          <TraceMap model={model} selected={selected} select={select} onFallback={onFallback} />
+          <TraceMap model={model} selected={selected} select={select} onFallback={onFallback} memory={mapMemory} />
         ) : (
           <FlatTrace model={model} selected={selected} select={select} />
         )}
@@ -1710,9 +1734,21 @@ function TransactionView({
                 {active.address}
               </TraceLink>
             </div>
-            <button className="trace-wallet" onClick={() => onWallet(active.address)}>
-              Explore wallet ↗
-            </button>
+            <WalletActions address={active.address} onWallet={onWallet} />
+            {active.possible && (
+              <button className="trace-primary" onClick={() => onTrace(row.signature)}>
+                Trace this transaction →
+              </button>
+            )}
+            {active.role === 'recipient' && !result?.leads && (
+              <button className="trace-primary" disabled={pending} onClick={() => follow(active)}>
+                {result?.loading
+                  ? 'Checking later transfers…'
+                  : result?.error
+                    ? 'Retry search'
+                    : 'Find onward transfers →'}
+              </button>
+            )}
             {row.mint && (
               <div className="trace-line">
                 Token{' '}
@@ -1776,9 +1812,6 @@ function TransactionView({
                   </>
                 )}
                 <p>This later payment is recorded. Whether it used the original funds is uncertain.</p>
-                <button className="trace-primary" onClick={() => onTrace(row.signature)}>
-                  Trace this transaction →
-                </button>
               </>
             ) : (
               <>
@@ -1811,19 +1844,10 @@ function TransactionView({
                   </p>
                 )}
                 {!result?.leads && (
-                  <>
-                    <p>
-                      Check later transfers of the same asset from this account. Timing and size can
-                      suggest a lead without proving a connection.
-                    </p>
-                    <button className="trace-primary" disabled={pending} onClick={() => follow(active)}>
-                      {result?.loading
-                        ? 'Checking later transfers…'
-                        : result?.error
-                          ? 'Retry search'
-                          : 'Find onward transfers →'}
-                    </button>
-                  </>
+                  <p>
+                    Check later transfers of the same asset from this account. Timing and size can
+                    suggest a lead without proving a connection.
+                  </p>
                 )}
                 {result?.error && <p role="alert">{result.error}</p>}
                 {result?.leads && (
