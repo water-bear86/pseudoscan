@@ -3,6 +3,15 @@ import GeckoCredit from './GeckoCredit.jsx';
 import { getAccount } from './api.js';
 import { short, solOf, fmtAmount, fmtUsd, pnlClass } from './util.js';
 
+export function walletBalance(balance) {
+  // The RPC wraps a real balance in { value }. The server returns bare 0 on failure.
+  const lamports = balance?.value;
+  if (!Number.isInteger(lamports) || lamports < 0) return 'Unavailable';
+  if (lamports > 0 && lamports < 10_000_000)
+    return (lamports / 1e9).toFixed(9).replace(/0+$/, '') + ' SOL';
+  return solOf(lamports);
+}
+
 export default function Inspector({
   node, neighbors, onClose, onCrawlHere, onPathTo, onExpand, onCollapse, expanded, expanding, rpcUrl, market,
 }) {
@@ -60,7 +69,7 @@ export default function Inspector({
           <div className="balance-block">
             <div className="bal-row">
               <span className="stat-k">SOL</span>
-              <span className="stat-v">{solOf(acct.sol)}</span>
+              <span className="stat-v">{walletBalance(acct.sol)}</span>
             </div>
             {acct.tokens.length > 0 && (
               <div className="token-list">
