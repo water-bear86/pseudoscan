@@ -121,11 +121,6 @@ export default function GraphCanvas({
           `${short(idOf(l.source))} ↔ ${short(idOf(l.target))} · ${l.count || 0} txs`
         }
         onNodeClick={(n) => onNodeClick && onNodeClick(n)}
-        onNodeHover={(n) => {
-          if (fgRef.current) {
-            fgRef.current.canvasEl.style.cursor = n ? 'pointer' : 'grab';
-          }
-        }}
       />
     </div>
   );
