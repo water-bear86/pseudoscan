@@ -36,15 +36,24 @@
 .rp-metadata span {margin-right:5px}
 .rp-metadata button:first-of-type {color:var(--mint)}
 .rp-notice {color:#f8c28b; padding:8px 24px 0; overflow-wrap:anywhere; font-size:14px;}
-.rp-orbit {position:relative; flex:1; min-height:0;}
-.rp-scene {position:absolute; inset:0; overflow:hidden;}
-.rp .rp-reset {position:absolute; top:14px; right:24px; width:34px; padding:0; background:#091423a6; color:#adc6d9;}
-.rp-tip {position:absolute; transform:translateX(-50%); pointer-events:none;
+.rp-orbit {position:relative; flex:1; min-height:220px; isolation:isolate; --aqua:var(--mint)}
+.rp-orbit .map-sky {mask-image:linear-gradient(transparent,#000 18%,#000 82%,transparent)}
+.rp-scene {overflow:hidden;}
+.rp-camera {position:absolute; top:10px; right:24px; left:24px; display:flex; gap:6px; align-items:center; pointer-events:none;}
+.rp-camera label,.rp-camera button {display:flex; align-items:center; gap:8px; min-height:32px; padding:0 10px;
+  border:1px solid #2b3b4a; border-radius:8px; background:#091423d9; color:#adc6d9; font-size:14px; pointer-events:auto;}
+.rp-camera label {margin-right:auto;}
+.rp-camera button[aria-pressed=true] {color:var(--mint);border-color:#2c5755;}
+.rp-camera input {width:80px; accent-color:var(--mint); cursor:ew-resize; height:22px; margin:0;}
+.rp-camera .rp-reset {width:32px; padding:0;}
+.rp-fallback {display:flex; flex-direction:column; align-items:center; position:absolute; inset:20% 10%; gap:12px; text-align:center; color:#c5d6e8;}
+.rp-tip {position:absolute; bottom:10px; left:50%; transform:translateX(-50%); pointer-events:none; width:max-content; max-width:95%;
   border:1px solid #32485b; background:#070f19ec; text-align:center; border-radius:8px; padding:6px 13px; line-height:1.2; box-shadow:0 4px 18px #0006;}
-.rp-tip span {display:block; font:15px var(--mono)}
+.rp-tip span {margin-left:8px; font:15px var(--mono)}
 .rp-empty {position:absolute; left:5%; bottom:8%; width:90%; text-align:center; pointer-events:none; color:#c5d6e8;}
 .rp-key {padding:0 24px 12px; font-size:14px; color:#9cb2c8}
 .rp-key b {font-weight:400; margin-right:9px}
+.rp-key>span:last-child {text-align:right}
 .rp-focus {display:flex;align-items:center;justify-content:center;padding:0 18px 16px;gap:9px;color:#abc2d5}
 .rp-focus time {color:white;}
 .rp-focus strong {font:18px var(--mono); color:#f5faff}
@@ -114,20 +123,24 @@
   .rp-tape {order:3;flex:0 0 auto;max-height:58dvh;min-height:155px;border-left:none;border-top:1px solid var(--line)}
   .rp-tapehead {padding:12px 16px;}
   .rp-deck {flex:none;}
-  .rp-orbit {min-height:180px;}
+  .rp-orbit {min-height:255px;}
   .rp-tape:has(.rp-account) {min-height:320px;}
   .rp-key {font-size:13px;}
 }
 @media(max-width:559px){
   .rp {top:46px;}
   .rp-head {padding:9px 12px 0;}
-  .rp-title {font-size:17px;gap:9px;}
+  .rp-title {font-size:17px;gap:9px;max-width:100%}
+  .rp-title h1 {max-width:55vw;white-space:nowrap}
   .rp-metadata {font-size:13px;gap:6px;}
   .rp-metadata button {font-size:13px; min-height:28px; padding:0 6px;}
   .rp-metadata span {margin-right:0}
   .rp-key {font-size:12px;gap:4px;padding:0 12px 10px}
   .rp-key b {margin-right:3px}
-  .rp .rp-reset {right:12px;top:7px}
+  .rp-last {display:none}
+  .rp-camera {left:12px;right:12px;top:7px;gap:4px}
+  .rp-camera label,.rp-camera button {font-size:13px; padding:0 7px;}
+  .rp-camera input {width:clamp(42px,15vw,74px)}
   .rp-focus {padding:0 8px 12px;font-size:14px;gap:6px;}
   .rp-focus button {padding:0 8px; font-size:14px;}
   .rp-focus strong {font-size:16px}

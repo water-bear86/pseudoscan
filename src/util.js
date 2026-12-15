@@ -22,6 +22,8 @@ export function fmtUsd(value) {
   if (!Number.isFinite(n)) return null;
   const sign = n < 0 ? '-' : '';
   const a = Math.abs(n);
+  if (a === 0) return '$0.00';
+  if (a < 0.0001) return sign + '$' + a.toExponential(2);
   const body =
     a >= 1e9 ? (a / 1e9).toFixed(2) + 'B' :
     a >= 1e6 ? (a / 1e6).toFixed(2) + 'M' :

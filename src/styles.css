@@ -1559,3 +1559,63 @@ body {
   .fund-receipts a:first-child { display:block; }
   .fund-receipts time { display:block; }
 }
+
+
+/* The evidence comes before wallet actions. Preserve the original receipt below. */
+.rug-market { padding:20px 22px; margin:0 0 18px; background:#0b1723e6; border:1px solid #243948; border-radius:16px; }
+.report-byline, .report-lead, .report-prices, .report-actions, .report-pnl, .past-markets > a {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px;
+}
+.report-byline { justify-content:space-between; color:var(--mint); text-transform:uppercase; letter-spacing:.08em; font:16px var(--ui); }
+a.gecko-credit,.rug-view a.gecko-credit,.space-map a.gecko-credit {
+  pointer-events:auto; text-decoration:none; color:#abcccf; font:14px/1.3 var(--ui);
+  letter-spacing:normal; text-transform:none;
+}
+a.gecko-credit:hover { text-decoration:underline; color:var(--mint); }
+.report-lead { gap:16px; margin:12px 0 10px; }
+.report-lead strong { font:900 clamp(36px,5vw,54px)/1 "Basement Grotesque",sans-serif; letter-spacing:-.035em; }
+.rug-view .report-lead h2 { font:21px/1.2 var(--ui); }
+.rug-view .report-address { padding:0; border:0; background:transparent; color:var(--mint); font:16px var(--mono); }
+.rug-view .proof-source { color:#b4c9da; margin-left:14px; }
+.supply-strip { height:9px; border-radius:6px; overflow:hidden; display:flex; background:#233542; margin-bottom:12px; }
+.supply-strip span { flex:none; background:#43d8b7; box-shadow:inset -1px 0 #0d1f2b; }
+.supply-strip span:nth-child(even) { background:#319e9a; }
+.supply-strip .service { background:#ffbf77; }
+.supply-strip .signer { background:#deafff; }
+.rug-view .report-finding { font:18px/1.35 var(--ui); color:#e3eef9; }
+.report-finding b { color:var(--mint); font-weight:400; }
+.rug-view .report-caveat { font:15px/1.4 var(--ui); color:#b0c3d2; margin-top:4px; }
+.rug-view .holder-concentration { display:block; margin-top:10px; }
+.holder-concentration summary { width:fit-content; cursor:pointer; font:16px var(--ui); color:var(--mint); padding:4px 0; }
+.rug-view .holder-row { width:100%; background:#112333; border:none; padding:8px 12px; border-radius:5px; font:16px var(--mono); }
+.holder-list { margin-top:10px; }
+.holder-flag { color:#ffc283; font:13px var(--ui); }
+.holder-pct { color:var(--mint); }
+.report-prices { color:#a9bfd2; font:15px var(--mono); margin-top:12px; }
+.report-prices time { margin-left:auto; font-size:14px; }
+.report-actions { margin-top:16px; gap:10px; }
+.report-actions button { min-height:40px; }
+.report-pnl { border-top:1px solid var(--line); margin-top:15px; padding-top:12px; font:15px var(--ui); color:#b4c6d7; }
+.report-pnl .stat-v { font:15px var(--mono); }
+.past-markets { margin-bottom:20px; }
+.past-markets > a:not(.gecko-credit) { padding:10px; border-bottom:1px solid var(--line); justify-content:space-between; }
+.past-markets > a span:first-child { min-width:100px; }
+.report-link { padding:10px; width:100%; font:16px var(--mono); margin-bottom:10px; }
+.rug-view .rug-share { margin-left:auto; flex:none; }
+.rug-report header a { white-space:nowrap; }
+.fn-detail { overflow:auto; min-height:0; }
+@media(max-width:640px){
+  .rug-view .rug-market { padding:15px; }
+  .report-lead { gap:8px 13px; }
+  .rug-view .report-lead h2 { font-size:18px; }
+  .report-prices { gap:5px 12px; }
+  .report-prices time { margin-left:0; }
+  .report-pnl { gap:5px 14px; }
+  .report-pnl span:first-child { width:100%; }
+  .report-actions button { flex:1; padding-inline:5px; }
+  .rug-report header a { white-space:normal; }
+  .rug-view .holder-val { display:none; }
+  .rug-view .holder-row { padding:9px 7px; gap:6px; }
+  .holder-flag { max-width:100px; }
+  .statusbar a.gecko-credit { font-size:12px; }
+}

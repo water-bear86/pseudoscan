@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getTrace, getNeighborsOf, getNames, getCreator } from './api.js';
 import { profileGraph, brandImage, withLabels, lookupNames, flowIds } from './flight/labels.js';
-import { short } from './util.js';
+import { short, fmtUsd, pnlClass } from './util.js';
+import { enrich } from './api.js';
+import { inspectHolders, holderModel, percent, SOL, marketModel, relationshipValues } from './market.js';
 import { KNOWN_MINT } from '../server/transfers.js';
 import { makeGraph, traceGraph, unitString, combine, collapseFlow, developerTransfers } from './flight/graph.js';
 import { createScene, routeIds, createLandingFlight, drawLandingStill } from './flight/scene.js';
@@ -284,12 +286,115 @@ function AccountName({ node }) {
   );
 }
 
+function HolderMap({ holders: { mint, token, signer }, onClose, onWallet }) {
+  const el = useRef(null);
+  const scene = useRef(null);
+  const model = useMemo(() => holderModel(mint, token, signer), [mint, token, signer]);
+  const { rows, total } = inspectHolders(token, signer);
+  const [selected, select] = useState(rows[0]?.address);
+  const [missing, setMissing] = useState(false);
+  const [orbit, setOrbit] = useState(true);
+  const active = rows.find(h => h.address === selected);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const escape = event => { if (event.key === 'Escape') close.current(); };
+    window.addEventListener('keydown', escape);
+    const noop = () => {};
+    try {
+      scene.current = createScene(el.current, {
+        tick:noop, manual:noop, select:id => select(id === mint ? null : id),
+        layer:noop, edge:noop, expand:noop, failed:() => setMissing(true),
+      });
+      // Reserve the same first-hop space as Flight, keeping orbit and zoom under user control.
+      scene.current.build(model, new Set(), 1);
+      scene.current.set({ labels: true, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches });
+    } catch { setMissing(true); }
+    return () => { window.removeEventListener('keydown', escape); scene.current?.destroy(); };
+  }, [mint, model]);
+  useEffect(() => { scene.current?.set({ focus:selected, orbit }); }, [selected, orbit]);
+  return (
+    <section className="space-map holdings-map" aria-label="3D holdings">
+      <div className="map-sky" />
+      <div ref={el} className="map-viewport" role="application" aria-label={orbit ? 'Drag to orbit. Scroll to zoom.' : 'Drag to pan. Scroll to zoom.'} />
+      <div className="map-id">
+        <div className="map-kicker"><i />Holdings · {token.symbol || short(mint)}</div>
+        <div className="hold-title">{total != null ? percent(total) + ' in ' : ''}{rows.length} addresses</div>
+        <div className="hold-sub">Size shows supply share. Lines connect holders to the mint.</div>
+        <a className="gecko-credit" target="_blank" rel="noreferrer" href="https://www.coingecko.com/en/api">Data by Coingecko API ↗</a>
+      </div>
+      <div className="hold-tools">
+        <button onClick={onClose}>← Back</button>
+        {!missing && <button aria-pressed={orbit} title="Toggle drag between orbit and pan"
+          onClick={() => setOrbit(v => !v)}>{orbit ? 'Orbit' : 'Pan'}</button>}
+      </div>
+      {missing && <p className="hold-warning">3D is unavailable. Select a rank below or return to the report.</p>}
+      <div className="hold-bottom">
+        {active && <div className="hold-inspect">
+          <div><b>{active.infrastructure?.name || (signer === selected ? 'Signed creator' : short(selected))}</b>
+          <small>#{active.rank} · {percent(active.percentage)} of supply {active.valueUsd != null && ' · ' + fmtUsd(active.valueUsd)}</small></div>
+          <a href={'https://solscan.io/account/' + selected} target="_blank" rel="noreferrer">Solscan ↗</a>
+          <button onClick={() => { onClose(); onWallet(selected); }}>Explore wallet</button>
+        </div>}
+        <div className="hold-ranks">
+          {rows.map(h => <button key={h.address} aria-pressed={h.address === selected} onClick={() => select(h.address)}
+            title={h.address} aria-label={'Holder ' + h.rank + ', ' + percent(h.percentage)}>#{h.rank}</button>)}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function LensControls({ lens, choose, market, onHolders }) {
+  const quoted = Object.keys(market.tokens).filter(m => m !== SOL);
+  const [enter, show] = useState(false);
+  const [mint, type] = useState(null);
+  const [busy, wait] = useState(false);
+  const [error, setError] = useState('');
+  const value = mint ?? quoted[0] ?? '';
+  const id = useRef(0);
+  useEffect(() => () => { ++id.current; }, []);
+  async function inspect(e) {
+    e.preventDefault();
+    const token = value.trim();
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(token)) return setError('Paste a Solana mint.');
+    const seq = ++id.current;
+    wait(true);
+    setError('');
+    const found = await onHolders(token, () => id.current === seq);
+    if (seq !== id.current) return;
+    wait(false);
+    if (!found) setError('No holder data available for this mint.');
+    else show(false);
+  }
+  const pnlCount = Object.values(market.wallets).filter(w => w.totalPnlUsd != null).length;
+  return <div className="map-lens">
+    <div className="lens-buttons">
+      <button aria-pressed={!enter && lens === 'flow'} disabled={busy} onClick={() => { show(false); choose('flow'); }}>Flow</button>
+      <button aria-pressed={!enter && lens === 'profit'} disabled={busy} onClick={() => { show(false); choose('profit'); }}>Profit</button>
+      <button aria-expanded={enter} disabled={busy} onClick={() => show(!enter)}>Holdings</button>
+    </div>
+    {enter ? <form onSubmit={inspect}>
+      <input aria-label="Holdings mint" placeholder="Token mint" list="observed-mints"
+        value={value} onChange={e => type(e.target.value)} onFocus={e => e.target.select()} />
+      <datalist id="observed-mints">{quoted.map(m => <option key={m} value={m}>{market.tokens[m].symbol}</option>)}</datalist>
+      <button disabled={busy}>{busy ? 'Loading…' : 'Map'}</button>
+      {error && <div role="status">{error}</div>}
+    </form> : <small>{market.pending ? 'Loading market data…' :
+      lens === 'profit' ? (pnlCount ? pnlCount + ' wallets · Solana PnL · grey unknown' : 'Wallet PnL unavailable') :
+        Object.keys(market.tokens).length ? 'Size · sampled USD at current prices' : 'No priced transfers in this sample'}</small>}
+    <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">Data by Coingecko API ↗</a>
+  </div>;
+}
+
 export default function FlightView(props) {
+  if (props.holders) return <HolderMap {...props} />;
   if (props.landing) return <LandingFlight motion={props.motion} />;
   return props.trace ? <TransactionView {...props} /> : <WalletView {...props} />;
 }
 
 function WalletView({
+  market, onFocusWallet, onProfitView, onWallet, cgKey,
   onTrace,
   center,
   flow,
@@ -342,7 +447,13 @@ function WalletView({
           ]),
     [center, flow, branches, graph, path],
   );
-  const model = useMemo(() => profileGraph(base, profiles), [base, profiles]);
+  const [lens, setLens] = useState('flow');
+  const [holderMap, setHolderMap] = useState(null);
+  const values = useMemo(() => relationshipValues(flow, branches, graph, market), [flow, branches, graph, market]);
+  const model = useMemo(() => marketModel(profileGraph(base, profiles), values, market, lens),
+    [base, profiles, values, market, lens]);
+  useEffect(() => { onFocusWallet(picked); }, [picked, onFocusWallet]);
+  useEffect(() => { onProfitView(lens === 'profit'); }, [lens, onProfitView]);
   const candidates = useMemo(
     () =>
       base.nodes
@@ -698,7 +809,17 @@ function WalletView({
               </button>
             )}
         </div>
+        <LensControls lens={lens} choose={setLens} market={market}
+          onHolders={async (mint, current) => {
+            const result = await enrich([mint], [], cgKey);
+            const token = result.tokens[mint];
+            if (!current() || !token?.topHolders?.length) return false;
+            manual();
+            setHolderMap({ mint, token });
+            return true;
+          }} />
       </div>
+      {holderMap && <HolderMap holders={holderMap} onClose={() => setHolderMap(null)} onWallet={onWallet} />}
       <div className="map-tools">
         <Tool
           icon="plus"
@@ -785,7 +906,7 @@ function WalletView({
             {filtered.map((n) => (
               <button key={n.id} onClick={() => select(n.id)}>
                 <AccountName node={n} />
-                <small>{n.degree} links</small>
+                <small>{n.metricLabel || (n.degree + ' links')}</small>
               </button>
             ))}
             {!filtered.length && <span>No matching accounts</span>}
@@ -838,6 +959,17 @@ function WalletView({
               Explorer ↗
             </a>
           </div>
+          {values.get(active.id)?.value != null && <div className="map-market">
+            <b>≈ {fmtUsd(values.get(active.id).value)}</b> · sample with {short(values.get(active.id).peer)} at current prices
+            {values.get(active.id).partial && ' · partial'}
+          </div>}
+          {market.wallets[active.id] && <div className="map-market">Solana wallet PnL · all tokens
+            {['realized','unrealized'].map(kind => {
+              const value = market.wallets[active.id][kind + 'PnlUsd'];
+              return value == null ? null : <div key={kind} className="map-row">{kind}
+                <span className={'stat-v ' + pnlClass(value)}>{fmtUsd(value)}</span></div>;
+            })}
+          </div>}
           <button
             className="map-expand"
             disabled={!!pending || origin || loading}

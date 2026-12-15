@@ -116,6 +116,7 @@ export function searchTarget(raw, mode = 'explore') {
       (url.searchParams.has('cluster') && url.searchParams.get('cluster') !== 'mainnet-beta')
     )
       return null;
+    if (host === 'pseudoscan.xyz' && prefix === 'token') return { kind: 'mint', id };
     if (host === 'pump.fun' && prefix === 'coin') return { kind: 'mint', id };
     if (!['solscan.io', 'explorer.solana.com', 'solana.fm'].includes(host)) return null;
     if (prefix === 'tx') return { kind: 'transaction', id };
@@ -144,19 +145,11 @@ export async function getReplay(mint, batch, signal) {
   return data;
 }
 
-// Best-effort market enrichment. Never throws: a missing key, an un-indexed
-// mint, or a down provider all collapse to an empty result so a graph still
-// renders its topology.
-export async function enrich(mints = [], wallets = [], cgKey) {
+// Missing quotes should never block a chain lookup or be presented as zero.
+export async function enrich(mints = [], wallets = [], cgKey, options = {}) {
   try {
-    const r = await fetch('/api/enrich', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mints, wallets, cgKey }),
-    });
-    if (!r.ok) return { tokens: {}, wallets: {} };
-    return r.json();
+    return await post('/api/enrich', { mints, wallets, cgKey, quotesOnly: !!options.quotesOnly }, options.signal);
   } catch {
-    return { tokens: {}, wallets: {} };
+    return { tokens: {}, wallets: {}, unavailable: true };
   }
 }

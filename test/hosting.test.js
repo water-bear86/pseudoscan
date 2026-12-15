@@ -2,7 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -16,6 +16,8 @@ before(async () => {
   const dist = join(root, 'dist');
   mkdirSync(join(dist, 'assets'), { recursive: true });
   writeFileSync(join(dist, 'index.html'), page);
+  copyFileSync(new URL('../public/actions.json', import.meta.url), join(dist, 'actions.json'));
+  writeFileSync(join(dist, 'private.json'), '{"name":"sensitive"}');
   writeFileSync(join(dist, 'assets/index-abcdef90.js'), script);
   writeFileSync(join(dist, '.env'), 'sensitive');
   writeFileSync(join(dist, '.hidden.txt'), 'sensitive');
@@ -126,11 +128,105 @@ test('production serves the SPA with query strings and caches only fingerprinted
 });
 
 test('production does not expose the file tree or fall back to HTML for unknown APIs', async () => {
-  for (const path of ['/.env', '/.hidden.txt', '/app.js.map', '/linked.txt', '/../outside.txt',
+  for (const path of ['/.env', '/.hidden.txt', '/private.json', '/app.js.map', '/linked.txt', '/../outside.txt',
     '/%2e%2e/outside.txt', '//outside.txt', '/server/plugin.js', '/api/absent']) {
     const response = await send(path);
     assert.equal(response.status, 404, path);
     assert.doesNotMatch(response.body.toString(), /sensitive|<title>/);
+  }
+});
+
+const mint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const action = '/api/actions/token/' + mint;
+const report = '/token/' + mint;
+const crossSite = {
+  host: 'wrong.invalid', 'x-forwarded-proto': 'http',
+  origin: 'https://client.invalid', 'sec-fetch-site': 'cross-site',
+};
+
+test('only the manifest and token Action allow cross-origin discovery', async () => {
+  for (const path of ['/actions.json', action]) {
+    const options = await send(path, { method: 'OPTIONS', headers: crossSite });
+    assert.equal(options.status, 204);
+    assert.equal(options.headers['access-control-allow-origin'], '*');
+    assert.match(options.headers['access-control-allow-methods'], /GET,POST,PUT,OPTIONS/);
+    assert.match(options.headers['access-control-allow-headers'], /X-Accept-Action-Version/);
+    assert.match(options.headers['access-control-expose-headers'], /X-Blockchain-Ids/);
+    assert.equal(options.headers['x-blockchain-ids'], 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp');
+  }
+  const manifest = await send('/actions.json', { headers: crossSite });
+  assert.equal(manifest.status, 200);
+  assert.equal(manifest.headers['access-control-allow-origin'], '*');
+  assert.match(manifest.headers['content-type'], /^application\/json/);
+  assert.ok(JSON.parse(manifest.body).rules.some(rule =>
+    rule.pathPattern === '/token/*' && rule.apiPath.replace('*', mint) === action));
+  const html = await send(report + '?from=share');
+  assert.equal(html.status, 200);
+  assert.equal(html.body.toString(), page);
+  assert.equal(html.headers['access-control-allow-origin'], undefined);
+  for (const path of ['/token/invalid', report + '/extra', report + '%2Fextra'])
+    assert.equal((await send(path)).status, 404);
+  const denied = await send('/api/enrich', { method: 'POST', headers: crossSite, body: '{}' });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers['access-control-allow-origin'], undefined);
+});
+
+test('Blink clients open a canonical read-only report and graph quotes use the batch endpoint', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    if (url.includes('/multi/'))
+      return Response.json({ data: [{ attributes: { address: mint, price_usd: '1.2', decimals: 6 } }] });
+    if (!url.includes(mint)) return Response.json({}, { status: 503 });
+    if (url.endsWith('/info'))
+      return Response.json({ data: { attributes: { address: mint, name: 'USD Coin', symbol: 'USDC' } } });
+    if (url.includes('/top_holders'))
+      return Response.json({ data: { attributes: { holders: [{ address: mint, percentage: null }] } } });
+    return Response.json({ data: { attributes: { address: mint, price_usd: '1.01' } } });
+  });
+  const meta = await send(action, { headers: crossSite });
+  assert.equal(meta.status, 200);
+  assert.equal(meta.headers['access-control-allow-origin'], '*');
+  assert.doesNotMatch(meta.body.toString(), /wrong\.invalid|private-test/);
+  const card = JSON.parse(meta.body);
+  assert.equal(card.type, 'action');
+  assert.match(card.title, /USDC/);
+  assert.match(card.description, /\$1\.01/);
+  assert.match(card.description, /Data by Coingecko API/);
+  assert.doesNotMatch(card.description, /0\.00%/);
+  const [button] = card.links.actions;
+  assert.equal(button.type, 'external-link');
+  assert.equal(button.href, 'https://pseudoscan.xyz' + action);
+  const link = await send(new URL(button.href).pathname, {
+    method: 'POST', headers: crossSite, body: JSON.stringify({ account: mint, externalLink: 'https://wrong.invalid/' }),
+  });
+  assert.equal(link.status, 200);
+  assert.deepEqual(JSON.parse(link.body), { type: 'external-link', externalLink: 'https://pseudoscan.xyz' + report });
+  assert.equal(calls.length, 3);
+  const fallback = await send('/api/actions/token/' + '1'.repeat(32));
+  assert.equal(fallback.status, 200);
+  assert.match(JSON.parse(fallback.body).description, /unavailable/);
+
+  const quote = await send('/api/enrich', { method: 'POST', body: JSON.stringify({ mints: [mint], quotesOnly: true }) });
+  assert.equal(quote.status, 200);
+  assert.match(calls.at(-1), /\/tokens\/multi\//);
+  assert.equal(JSON.parse(quote.body).tokens[mint].priceUsd, 1.2);
+  const invalid = await send('/api/enrich', { method: 'POST', body: '{"quotesOnly":"false"}' });
+  assert.equal(invalid.status, 400);
+});
+
+test('Action errors have messages and CORS headers without echoing input', async () => {
+  for (const [path, method, body, expected] of [
+    ['/api/actions/token/bad', 'GET', undefined, 400],
+    [action, 'POST', '{"account":"bad"}', 400],
+    [action, 'POST', '{', 400],
+    [action, 'DELETE', undefined, 405],
+  ]) {
+    const response = await send(path, { method, body, headers: crossSite });
+    assert.equal(response.status, expected);
+    assert.equal(response.headers['access-control-allow-origin'], '*');
+    assert.ok(JSON.parse(response.body).message);
+    assert.doesNotMatch(response.body.toString(), /private-test|bad|wrong\.invalid/);
   }
 });
 

@@ -1,8 +1,12 @@
 {
   "rules": [
     {
-      "pathPattern": "/api/actions/**",
-      "apiPath": "/api/actions/**"
+      "pathPattern": "/token/*",
+      "apiPath": "/api/actions/token/*"
+    },
+    {
+      "pathPattern": "/api/actions/token/*",
+      "apiPath": "/api/actions/token/*"
     }
   ]
 }

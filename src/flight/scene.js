@@ -34,6 +34,10 @@ export function layout(model, spread) {
   const scale = adjustable && spreadScale(clamp(spread, 0, 1), new T.Vector3());
   const route = new Set(model.path);
   for (const n of model.nodes) {
+    if (n.tradePosition) {
+      places.set(n.id, new T.Vector3(...n.tradePosition));
+      continue;
+    }
     const d = n.layer || 0;
     const index = counts.get(d) || 0;
     counts.set(d, index + 1);
@@ -323,9 +327,12 @@ export function createScene(el, handlers) {
     highlight;
   const zero = new T.Vector3(),
     screen = new T.Vector3();
+  let hoverXY = '';
   const hovered = (id) => {
     if (hover !== id) {
       hover = id;
+      hoverXY = '';
+      if (!hover) handlers.hover?.(null);
       canvas.style.cursor = hover ? 'pointer' : 'grab';
     }
   };
@@ -378,9 +385,9 @@ export function createScene(el, handlers) {
       const hub = expanded.has(n.id) || routeSet.has(n.id);
       const light = clamp(56 / density.get(n.layer), 0.048, 1);
       brightness.set(n.id, light);
-      const size = home ? 105 : hub ? 56 : Math.min(48, 25 + Math.sqrt(n.degree) * 6) * light ** 0.37;
-      const color = tracing && !home ? traceColor(n.layer < 0, n.possible) : colorOf(n);
-      return { ...n, p, size, home, hub, color, born: oldIds.has(n.id) ? -10 : time };
+      const size = n.tradeSize ?? (home ? 105 : hub ? 56 : Math.min(48, 25 + Math.sqrt(n.degree) * 6) * light ** 0.37);
+      const color = n.tradeColor ?? (tracing && !home ? traceColor(n.layer < 0, n.possible) : colorOf(n));
+      return { ...n, p, size, home, hub, color, born: model.tradeReplay || oldIds.has(n.id) ? -10 : time };
     });
     if (!tracing && (min > previousMin || max < previousMax))
       state.pan = clamp(state.pan, min * STEP, max * STEP);
@@ -682,7 +689,13 @@ export function createScene(el, handlers) {
         if (n.marker) n.marker.hidden = true;
         continue;
       }
+      if (hover === n.id && handlers.hover) {
+        const xy = Math.round(n.x) + ':' + Math.round(n.y);
+        if (xy !== hoverXY) handlers.hover(n.id, n.x, n.y);
+        hoverXY = xy;
+      }
       n.active = n.id === hover || n.id === state.focus;
+      if (builtModel.tradeReplay && !n.tradeCurrent && !n.home && !n.active && !n.marker) continue;
       if (!n.active && !n.marker && (!state.labels || (state.identities && !n.name && !n.label)))
         continue;
       // Sort independently of camera position, so labels do not trade places
@@ -732,7 +745,7 @@ export function createScene(el, handlers) {
       if (!active && (!state.labels || (n.marker && !badge) || (state.identities && !alias))) continue;
       const exchange = n.source === 'Solscan';
       const address = n.address || n.id;
-      const sub = alias && ((active && !badge) || n.home || exchange || n.creator) ? short(address) : '';
+      const sub = n.metricLabel || (alias && ((active && !badge) || n.home || exchange || n.creator) ? short(address) : '');
       const title = alias || short(address);
       const w = Math.min(
         active ? 228 : 162,
@@ -762,13 +775,14 @@ export function createScene(el, handlers) {
         x > w / 2 + 5 &&
         x < width - w / 2 - 5 &&
         y > h / 2 + 12 &&
-        y < height - h / 2 - 86 &&
-        !(x < 285 && y < (compact ? 188 : 159)) &&
+        y < height - h / 2 - (builtModel.tradeReplay ? 12 : 86) &&
+        (builtModel.tradeReplay || (
+        !(x < 285 && y < (compact ? 224 : 210)) &&
         !(x > width - (compact ? 82 : 315) && y < (compact ? 335 : 90)) &&
         !(
           (x - w / 2 < (compact ? 57 : 92) || x + w / 2 > width - (compact ? 57 : 92)) &&
           Math.abs(y - height * (width < 560 ? 0.56 : 0.5)) < 64 + h / 2
-        ) &&
+        ))) &&
         !overlap(x, y, w, h);
       const coord =
         options.find(allowed) ||

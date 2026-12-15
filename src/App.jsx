@@ -18,6 +18,7 @@ import {
 import { short, canon, idOf, fmtUsd, pnlClass } from './util.js';
 
 import { withLabels, lookupNames, flowIds, withName } from './flight/labels.js';
+import { inspectHolders, marketTargets, percent } from './market.js';
 import { reachableBranches } from './flight/graph.js';
 
 const ReplayView = lazy(() => import('./ReplayView.jsx'));
@@ -127,34 +128,32 @@ export default function App() {
   };
   const cgParam = import.meta.env.PROD ? undefined : cgKey.trim() || undefined;
 
-  // Which mints and wallets to price/enrich for the current flow or graph.
-  // wSOL is always included so SOL flows can be valued in USD.
-  const marketTargets = (data = {}) => {
-    const mints = new Set(['So11111111111111111111111111111111111111112']);
-    const wallets = new Set();
-    if (data.inflows || data.outflows) {
-      if (data.address) wallets.add(data.address);
-      for (const n of [...(data.inflows || []), ...(data.outflows || [])]) {
-        if (!n.kind || n.kind === 'wallet') wallets.add(n.address);
-        for (const key of ['mints', 'inMints', 'outMints'])
-          for (const m of Object.keys(n[key] || {})) mints.add(m);
-      }
-    } else {
-      for (const n of data.nodes || []) if (!n.kind || n.kind === 'wallet') wallets.add(n.id || n.address);
-      for (const l of data.links || []) for (const m of Object.keys(l.mints || {})) mints.add(m);
-    }
-    return { mints: [...mints].slice(0, 30), wallets: [...wallets].slice(0, 40) };
-  };
-
-  // Fire-and-forget enrichment. `live()` lets a stale response drop out after
-  // the user has already moved to a different search.
-  const enrichMarket = (data, live) => {
-    const { mints, wallets } = marketTargets(data);
-    if (wallets.length + mints.length <= 1) return;
-    enrich(mints, wallets, cgParam).then((result) => {
-      if (result?.tokens && result?.wallets && live()) setMarket(result);
+  // Use a stable query. Label updates must not trigger another market request.
+  const [focusedWallet, setFocusedWallet] = useState(null);
+  const [profitView, setProfitView] = useState(false);
+  const marketKey = useMemo(() => {
+    if (landing || displayTrace || (mode !== 'path' && mode !== 'explore')) return '';
+    const input = mode === 'path' ? graph : null;
+    const focus = !spatial && mode === 'path' ? selectedId : focusedWallet;
+    return JSON.stringify(marketTargets(mode === 'path' ? null : flow, branches, input, focus,
+      spatial && profitView ? 20 : 6));
+  }, [landing, displayTrace, mode, graph, flow, branches, selectedId, focusedWallet, spatial, profitView, generation]);
+  useEffect(() => {
+    if (!marketKey) return;
+    const { mints, wallets } = JSON.parse(marketKey);
+    if (!mints.length && !wallets.length) return;
+    const controller = new AbortController();
+    setMarket(old => ({ ...old, pending: true }));
+    enrich(mints, wallets, cgParam, { quotesOnly: true, signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setMarket(result);
     });
-  };
+    return () => controller.abort();
+  }, [marketKey, cgParam, generation]);
+  function clearMarket() {
+    setFocusedWallet(null);
+    setProfitView(false);
+    setMarket({ tokens: {}, wallets: {} });
+  }
 
   const pathNodes = useMemo(() => {
     if (!pathResult?.found) return null;
@@ -218,10 +217,11 @@ export default function App() {
     setError(null);
     setShowSettings(false);
     setCenter('');
-    window.history.replaceState(null, '', window.location.pathname);
+    window.history.replaceState(null, '', '/');
   }
 
   const loadFlow = async (address) => {
+    window.history.replaceState(null, '', '/');
     setTrace(null);
     const id = ++version.current;
     setLoading(true);
@@ -230,6 +230,7 @@ export default function App() {
     try {
       const n = await getNeighborsOf(address, rpcParam);
       if (id !== version.current) return null;
+      clearMarket();
       setGeneration(id);
       setCenter(address);
       setBranches([]);
@@ -239,7 +240,7 @@ export default function App() {
       lookupNames(flowIds(n), getNames, () => id === version.current).then((names) => {
         if (id === version.current) setFlow(withLabels(labeled, names));
       });
-      enrichMarket(labeled, () => id === version.current);
+
       return labeled.centerName || null;
     } catch (e) {
       setError(e.message);
@@ -280,14 +281,20 @@ export default function App() {
     setSelected(null);
     if (launch) {
       setMintQuery(id);
-      if (!proof) setLaunchResult(null);
+      if (!proof) {
+        window.history.replaceState(null, '', '/');
+        setLaunchResult(null);
+      }
     } else {
+      window.history.replaceState(null, '', '/');
       setAddr(id);
       setTrace(null);
     }
     try {
       const response = launch ? await getLaunch(id, rpcParam, proof) : await getTrace(id, rpcParam);
       if (version.current !== seq) return;
+      const route = launch ? '/token/' : '/?tx=';
+      window.history.replaceState(null, '', route + encodeURIComponent(id));
       if (launch) setLaunchResult(response);
       else {
         setTrace(response);
@@ -305,7 +312,10 @@ export default function App() {
       return;
     }
     const controller = new AbortController();
+    replayRequest.current?.abort();
     replayRequest.current = controller;
+    if (!params) window.history.replaceState(null, '', '/?replay=' + encodeURIComponent(mint));
+    setReplay(null);
     setReplayQuery(mint);
     setMode('replay');
     setError(null);
@@ -345,7 +355,7 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const tx = params.get('tx');
-    const mint = params.get('mint');
+    const mint = params.get('mint') || location.pathname.match(/^\/token\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/)?.[1];
     if (params.has('replay')) {
       setMode('replay');
       loadReplay(params.get('replay'), params);
@@ -404,14 +414,11 @@ export default function App() {
           { from: a, to: b, maxDepth: 1, rpcUrl: rpcParam },
           setProgress,
         );
+        clearMarket();
         setPathResult(r);
         const g = buildPathGraph(r);
         setGraph(g);
-        enrich(g);
-        {
-          const pv = pathVersion.current;
-          enrichMarket(g, () => pv === pathVersion.current);
-        }
+        resolveGraphNames(g);
       }
     } catch (e) {
       setError(e.message);
@@ -421,7 +428,7 @@ export default function App() {
     }
   };
 
-  const enrich = async (g, id = pathVersion.current) => {
+  const resolveGraphNames = async (g, id = pathVersion.current) => {
     if (!g || !g.nodes?.length) return;
     try {
       const names = await lookupNames(
@@ -465,14 +472,7 @@ export default function App() {
       setPathScans(scans);
       setGraph((current) => buildPathGraph(pathResult, scans, current));
       const known = new Set(graph.nodes.map((n) => n.id));
-      enrich({ nodes: add.nodes.filter((n) => !known.has(n.id)) });
-      {
-        const pv = pathVersion.current;
-        enrichMarket(
-          { nodes: [...add.nodes, ...graph.nodes], links: [...add.links, ...graph.links] },
-          () => pv === pathVersion.current,
-        );
-      }
+      resolveGraphNames({ nodes: add.nodes.filter((n) => !known.has(n.id)) });
       return true;
     } catch (e) {
       if (pathRequest.current === request) setError(e.message);
@@ -543,9 +543,9 @@ export default function App() {
               </h1>
               <p>
                 {replayMode
-                  ? 'Replay the buys and sells behind a Solana token’s price.'
+                  ? 'Replay Solana buys and sells in 3D. Follow the wallets behind each trade.'
                   : mode === 'mint'
-                    ? 'Find who signed a Solana token launch and explore the wallets involved.'
+                    ? 'Check the launch signer against today’s top holders and trace the funding.'
                     : mode === 'path'
                       ? 'See how two Solana wallets are connected through transfers.'
                       : 'Trace Solana transfers and discover the wallets behind them.'}
@@ -566,6 +566,12 @@ export default function App() {
                 onClick={() => {
                   if (id === 'path' && trace && addr === trace.signature) setAddr('');
                   if (id === 'explore' && trace) setAddr(trace.signature);
+                  if (id !== mode) {
+                    const path = id === 'mint' && launchResult ? '/token/' + launchResult.mint
+                      : id === 'replay' && replay ? '/?replay=' + replay.mint
+                      : id === 'explore' && trace ? '/?tx=' + trace.signature : '/';
+                    window.history.replaceState(null, '', path);
+                  }
                   setMode(id);
                   setError(null);
                   setSelected(null);
@@ -615,7 +621,7 @@ export default function App() {
                 }
                 placeholder={
                   mode === 'mint'
-                    ? 'Token mint or Solscan token link'
+                    ? 'Token mint, Pump.fun or Solscan link'
                     : replayMode
                       ? 'Token mint or Pump.fun link'
                       : mode === 'explore'
@@ -807,6 +813,8 @@ export default function App() {
                 <RugReport
                   key={launchResult.mint + ':' + (launchResult.signature || '')}
                   result={launchResult}
+                  onReplay={loadReplay}
+                  cgKey={cgParam}
                   rpcUrl={rpcParam}
                   onVerify={(sig) => lookup('mint', launchResult.mint, sig)}
                   onWallet={openWallet}
@@ -842,6 +850,12 @@ export default function App() {
                 }
               >
                 <FlightView
+                  market={market}
+                  onFocusWallet={setFocusedWallet}
+                  onProfitView={setProfitView}
+                  onWallet={openWallet}
+                  onMint={openMint}
+                  cgKey={cgParam}
                   key={mode === 'explore' ? center + ':' + generation : pathResult.path.join(':')}
                   center={center}
                   flow={flow}
@@ -869,6 +883,7 @@ export default function App() {
                 loading={loading}
                 pending={pending}
                 onRecenter={recenter}
+                onFocusWallet={setFocusedWallet}
               />
             ) : (
               <>
@@ -921,6 +936,7 @@ export default function App() {
               ) : (
                 <span>ready</span>
               )}
+              <GeckoCredit />
               {!import.meta.env.PROD && <span className="muted">
                 {effRpc ? hostOf(effRpc) : 'public RPC'}
                 {isPublic ? ' · slow — ⚙ add a key' : ''}
@@ -1005,7 +1021,12 @@ function rugDate(seconds) {
     : '';
 }
 
-function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
+function GeckoCredit() {
+  return <a className="gecko-credit" href="https://www.coingecko.com/en/api" target="_blank"
+    rel="noreferrer">Data by Coingecko API ↗</a>;
+}
+
+function RugReport({ result, onVerify, onWallet, onTrace, onReplay, rpcUrl, cgKey }) {
   const { mint, creator, signature, platformCreator, indexedDev, mintEvidence, platform } = result;
   const verified = result.signed === true && !!creator && !!signature;
   const accounts = mintEvidence?.accounts || [];
@@ -1013,6 +1034,8 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
   const [proof, setProof] = useState('');
   const [copyStatus, setCopyStatus] = useState('');
   const [shareStatus, setShareStatus] = useState('');
+  const reportUrl = location.origin + '/token/' + encodeURIComponent(mint);
+  const [holderMap, setHolderMap] = useState(null);
   const [profile, setProfile] = useState(result.profile || null);
   const address = useRef(null);
   const name = rugLabel(result.name);
@@ -1068,10 +1091,11 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
 
   async function shareBlink() {
     try {
-      await navigator.clipboard.writeText(`${location.origin}/api/actions/token/${mint}`);
-      setShareStatus('Copied');
+      await navigator.clipboard.writeText(reportUrl);
+      setShareStatus('Link copied');
     } catch {
-      setShareStatus('Copy failed');
+      setShareStatus('Copy link');
+      return;
     }
     setTimeout(() => setShareStatus(''), 2000);
   }
@@ -1082,11 +1106,24 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
       launch.mint !== mint &&
       /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(launch.mint),
   );
+  const historyKey = launches.filter(l => l.signed && l.signature).slice(0, 4).map(l => l.mint).join(',');
+  const [past, setPast] = useState({});
+  useEffect(() => {
+    if (!historyKey) return;
+    const controller = new AbortController();
+    enrich(historyKey.split(','), [], cgKey, { quotesOnly: true, signal: controller.signal })
+      .then(r => { if (!controller.signal.aborted) setPast(r.tokens); });
+    return () => controller.abort();
+  }, [historyKey, cgKey]);
   const warnings = Array.isArray(result.warnings)
     ? result.warnings.filter((s) => typeof s === 'string')
     : [];
-  return (
-    <article className="rug-report">
+  return <>
+    {holderMap && <Suspense fallback={<div role="status">Opening 3D map…</div>}>
+      <FlightView holders={{ mint, token: holderMap, signer: verified ? creator : null }}
+        onClose={() => setHolderMap(null)} onWallet={onWallet} />
+    </Suspense>}
+    <article className="rug-report" hidden={!!holderMap}>
       <header>
         <span className="rug-token" aria-hidden="true">
           {(symbol || name || '?').slice(0, 2)}
@@ -1113,10 +1150,14 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
             {source && source + ' · '}Mint · {short(mint)} ↗
           </a>
         </div>
-        <button type="button" className="rug-share" onClick={shareBlink} title="Copy Blink link">
+        <button type="button" className="rug-share" onClick={shareBlink} title="Copy live report link for browsers and Blink clients">
           {shareStatus || 'Share'}
         </button>
       </header>
+      {shareStatus === 'Copy link' && <input readOnly aria-label="Live report link" value={reportUrl}
+        onFocus={e => e.target.select()} className="report-link" />}
+      <RugMarket mint={mint} roles={rugRoles} originator={verified ? creator : null}
+        onWallet={onWallet} onMap={setHolderMap} onReplay={onReplay} cgKey={cgKey} />
       <section className={'rug-evidence' + (verified || mintEvidence ? '' : ' pending')}>
         <h2>
           {verified
@@ -1129,15 +1170,13 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
           <>
             <code ref={address}>{creator}</code>
             <div className="rug-actions">
-              <button type="button" className="rug-action" onClick={copyAddress}>
-                Copy for blocklist
-              </button>
-              <button type="button" onClick={() => onWallet(creator)}>
+              <button type="button" className="rug-action" onClick={() => onWallet(creator)}>
                 Explore wallet
               </button>
               <button type="button" onClick={() => onTrace(signature)}>
                 Trace launch
               </button>
+              <button type="button" onClick={copyAddress}>Copy for blocklist</button>
             </div>
             <div className="rug-note" role="status">
               {copyStatus || 'Copying an address won’t block it automatically.'}
@@ -1239,10 +1278,8 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
           </form>
         )}
       </section>
-      {verified && (
-        <RugMarket mint={mint} roles={rugRoles} originator={creator} onWallet={onWallet} />
-      )}
-      {verified && <FundingTrace result={result} rpcUrl={rpcUrl} onWallet={onWallet} onTrace={onTrace} />}
+
+      {verified && <FundingTrace cgKey={cgKey} result={result} rpcUrl={rpcUrl} onWallet={onWallet} onTrace={onTrace} />}
       {verified && (
         <section className="rug-history">
           <h2>Other launches {launches.length > 0 && <small>{launches.length}</small>}</h2>
@@ -1256,6 +1293,18 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
                     ? 'Indexed matches come from Pump and Jupiter. Only signed entries have a confirmed creator signature.'
                     : 'No other launches found in the records checked.')}
           </div>
+          {Object.keys(past).length > 0 && <div className="past-markets">
+            <strong>Earlier signed launches · current market data</strong>
+            {launches.filter(l => l.signed && past[l.mint]).map(l => {
+              const t = past[l.mint];
+              return <a key={l.mint} href={'/token/' + l.mint}>
+                <span>{rugLabel(l.symbol) || short(l.mint)} ↗</span>
+                <span>Cap {fmtUsd(t.marketCapUsd) || '—'}</span>
+                <span>Reserves {fmtUsd(t.reserveUsd) || '—'}</span>
+              </a>;
+            })}
+            <GeckoCredit />
+          </div>}
           {launches.map((launch) => {
             const signed = launch.signed === true && !!launch.signature;
             return (
@@ -1283,7 +1332,7 @@ function RugReport({ result, onVerify, onWallet, onTrace, rpcUrl }) {
         </section>
       )}
     </article>
-  );
+  </>;
 }
 
 function fundingTime(seconds) {
@@ -1298,147 +1347,104 @@ function fundingAmount(lamports) {
   return digits.slice(0, -9) + (fraction ? '.' + fraction : '') + ' SOL';
 }
 
-// CoinGecko market context for a verified launch: current price/mcap, supply
-// concentration across the top holders, and a cross-match flagging which holder
-// wallets are also the launch's creator / listed dev / platform profile. This
-// is the "insider proof" — it turns a wallet graph finding into money on one
-// screen.
-function RugMarket({ mint, roles, originator, onWallet }) {
+// Report exact address matches separately from platform attribution and control.
+function RugMarket({ mint, roles, originator, onWallet, onMap, onReplay, cgKey }) {
   const [data, setData] = useState(null);
-  const addresses = Object.keys(roles);
+  const [refresh, retry] = useState(0);
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
     setData(null);
-    enrich([mint], addresses)
-      .then((r) => alive && setData(r))
-      .catch(() => alive && setData({ tokens: {}, wallets: {} }));
-    return () => {
-      alive = false;
-    };
-  }, [mint, addresses.join('|')]);
+    enrich([mint], originator ? [originator] : [], cgKey, { signal: controller.signal })
+      .then(r => { if (!controller.signal.aborted) setData(r); });
+    return () => controller.abort();
+  }, [mint, originator, cgKey, refresh]);
 
   const token = data?.tokens?.[mint];
-  const holders = token?.topHolders || [];
-  const concentrated = holders.reduce((sum, h) => sum + (h.percentage || 0), 0);
-  const creatorPnl = originator ? data?.wallets?.[originator] : null;
-  const dist = token?.distribution;
-
-  // A grounded, deterministic summary — every clause is either a launch-receipt
-  // fact or a CoinGecko figure. No inference, no verdict: the numbers speak.
-  const creatorHolder = holders.find((h) => roles[h.address] === 'creator');
-  const flagged = holders.filter((h) => roles[h.address]);
-  const lines = [];
-  if (token) {
-    const parts = [];
-    if (token.priceUsd != null) parts.push(`trades at ${fmtUsd(token.priceUsd)}`);
-    if (token.marketCapUsd != null) parts.push(`${fmtUsd(token.marketCapUsd)} market cap`);
-    if (token.holdersCount != null) parts.push(`${token.holdersCount.toLocaleString()} holders`);
-    if (token.gtVerified) parts.push('GT-verified');
-    else if (token.isNsfw) parts.push('NSFW-flagged');
-    lines.push((token.name || token.symbol || 'This token') + (parts.length ? ' ' + parts.join(', ') : '') + '.');
-  }
-  if (holders.length > 0) {
-    lines.push(
-      `The top ${holders.length} wallets hold ${concentrated.toFixed(1)}% of supply` +
-        (flagged.length ? ` — ${flagged.length} are wallets already tied to this launch.` : '.'),
-    );
-  }
-  if (creatorHolder) {
-    const realized = creatorPnl?.realizedPnlUsd != null ? ` and has realized ${fmtUsd(creatorPnl.realizedPnlUsd)}` : '';
-    lines.push(`The signed creator is holder #${creatorHolder.rank} at ${creatorHolder.percentage.toFixed(1)}%${realized}.`);
-  } else if (creatorPnl && (creatorPnl.realizedPnlUsd != null || creatorPnl.unrealizedPnlUsd != null)) {
-    const bits = [];
-    if (creatorPnl.realizedPnlUsd != null) bits.push(`realized ${fmtUsd(creatorPnl.realizedPnlUsd)}`);
-    if (creatorPnl.unrealizedPnlUsd != null) bits.push(`unrealized ${fmtUsd(creatorPnl.unrealizedPnlUsd)}`);
-    lines.push(`The creator's on-chain PnL: ${bits.join(' and ')}.`);
-  }
-
-  if (!token && !creatorPnl && !data) return null;
-
+  const pnl = data?.wallets?.[originator];
+  const { rows, match, total, services } = inspectHolders(token, originator);
+  const primary = rows[0];
+  const positive = match?.percentage != null;
+  const first = primary?.infrastructure;
+  const observed = token?.fetchedAt ? new Date(token.fetchedAt).toISOString().slice(0,16).replace('T',' ') : null;
+  const largest = primary && (primary.rank === 1 ? 'Largest holder' : 'Holder #' + primary.rank);
+  const name = h => h.infrastructure?.name || (h.address === originator ? 'Signed creator' :
+    roles[h.address] === 'creator' ? 'Unsigned creator' : roles[h.address]);
   return (
     <section className="rug-market" aria-label="Market context">
-      <h2>
-        Market context <small>CoinGecko</small>
-      </h2>
-      {lines.length > 0 && (
-        <div className="rug-narrative">
-          {lines.map((l, i) => (
-            <p key={i}>{l}</p>
-          ))}
-          <div className="narrative-note">Every figure is from the launch receipt or CoinGecko.</div>
-        </div>
-      )}
-      {data && !token && !creatorPnl && (
-        <div className="rug-note" role="status">This mint is not indexed on CoinGecko yet.</div>
-      )}
-      {token && (
+      <div className="report-byline"><span>Supply check</span>
+        <GeckoCredit />
+      </div>
+      {!data ? <p role="status">Checking current holders…</p> : rows.length ? (
         <>
-          <div className="market-headline">
-            <span className="market-symbol">{token.symbol}</span>
-            {token.priceUsd != null && <span className="market-price">{fmtUsd(token.priceUsd)}</span>}
-            {token.marketCapUsd != null && <span>mcap {fmtUsd(token.marketCapUsd)}</span>}
-            {token.holdersCount != null && <span>{token.holdersCount.toLocaleString()} holders</span>}
-            {token.gtVerified && <span className="badge">GT verified</span>}
-            {token.isNsfw && <span className="badge warn">NSFW</span>}
-          </div>
-          {holders.length > 0 && (
-            <div className="holder-concentration">
-              <div className="conc-line">
-                Top {holders.length} wallets hold <strong>{concentrated.toFixed(1)}%</strong> of supply
-              </div>
-              {dist && (
-                <div className="dist-bar" aria-hidden="true">
-                  {[['top10', dist.top10], ['11-20', dist['11_20']], ['21-40', dist['21_40']], ['rest', dist.rest]]
-                    .filter(([, v]) => v != null)
-                    .map(([label, v]) => (
-                      <span className="dist-seg" key={label} style={{ width: v + '%' }} title={label + ' ' + v + '%'} />
-                    ))}
-                </div>
-              )}
-              <div className="holder-list">
-                {holders.slice(0, 10).map((h) => {
-                  const role = roles[h.address];
-                  return (
-                    <button
-                      type="button"
-                      className={'holder-row' + (role ? ' flagged' : '')}
-                      key={h.address}
-                      title={h.address}
-                      onClick={() => onWallet(h.address)}
-                    >
-                      <span className="holder-rank">#{h.rank}</span>
-                      <span className="holder-addr">{short(h.address)}</span>
-                      {role && <span className="holder-flag">{role}</span>}
-                      <span className="holder-pct">{h.percentage != null ? h.percentage.toFixed(1) + '%' : '—'}</span>
-                      <span className="holder-val">{fmtUsd(h.valueUsd) || ''}</span>
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="report-lead">
+            <strong>{percent(primary.percentage)}</strong>
+            <div>
+              <h2>{name(primary) || largest}</h2>
+              <button type="button" className="report-address" title={primary.address}
+                onClick={() => onWallet(primary.address)}>#{primary.rank} · {short(primary.address)} ↗</button>
+              {first && <a className="proof-source" href={first.url} rel="noreferrer" target="_blank">Source ↗</a>}
             </div>
-          )}
+          </div>
+          <div className="supply-strip" aria-hidden="true">
+            {rows.map(h => h.percentage != null && <span key={h.address}
+              className={h.infrastructure ? 'service' : h.address === originator ? 'signer' : ''}
+              style={{width:h.percentage + '%'}} />)}
+          </div>
+          <p className="report-finding">
+            {match ? <>The signed creator ranks #{match.rank}{positive && <> with <b>{percent(match.percentage)}</b> of supply</>}.</>
+              : originator ? <>The signed creator is <b>absent</b> from the {rows.length} addresses checked.</>
+                : 'No verified launch signer to compare yet.'}
+            {' '}{total != null ? <>Together these addresses hold <b>{percent(total)}</b> of supply.</> :
+              'The reported percentages are missing or inconsistent, so a total is unavailable.'}
+          </p>
+          {services.length > 0 && <p className="report-caveat">
+            {services.some(h => h.infrastructure.brand === 'raydium')
+              ? 'Raydium’s pool authority does not identify liquidity owners or show whether liquidity is locked.'
+              : 'A service address can hold funds for many users.'}
+          </p>}
+          <details className="holder-concentration">
+            <summary>Inspect {rows.length} holder addresses</summary>
+            <div className="holder-list">
+              {rows.map(h => <button type="button" className="holder-row" key={h.address} title={h.address}
+                onClick={() => onWallet(h.address)}>
+                <span className="holder-rank">#{h.rank}</span>
+                <span className="holder-addr">{short(h.address)}</span>
+                {name(h) && <span className="holder-flag">{name(h)}</span>}
+                <span className="holder-pct">{percent(h.percentage)}</span>
+                <span className="holder-val">{fmtUsd(h.valueUsd) || ''}</span>
+              </button>)}
+            </div>
+            <p className="report-caveat">Only exact address matches count. Smaller positions and control through other accounts remain unknown.</p>
+          </details>
         </>
-      )}
-      {creatorPnl && (
-        <div className="creator-pnl">
-          <span className="stat-k">{roles[originator] || 'creator'} PnL</span>
-          {creatorPnl.realizedPnlUsd != null && (
-            <span className={'stat-v ' + pnlClass(creatorPnl.realizedPnlUsd)}>
-              realized {fmtUsd(creatorPnl.realizedPnlUsd)}
-            </span>
-          )}
-          {creatorPnl.unrealizedPnlUsd != null && (
-            <span className={'stat-v ' + pnlClass(creatorPnl.unrealizedPnlUsd)}>
-              unrealized {fmtUsd(creatorPnl.unrealizedPnlUsd)}
-            </span>
-          )}
+      ) : <p role="status">{data.unavailable ? 'Holder data is temporarily unavailable.' :
+          'CoinGecko returned no ranked holders for this mint.'}</p>}
+      {token && <div className="report-prices">
+        {token.priceUsd != null && <span>Price {fmtUsd(token.priceUsd)}</span>}
+        {token.marketCapUsd != null && <span>Cap {fmtUsd(token.marketCapUsd)}</span>}
+        {token.holdersCount != null && <span>{token.holdersCount.toLocaleString()} holders</span>}
+        {token.gtVerified && <span>GT verified</span>}
+        {token.isNsfw && <span>NSFW flag</span>}
+        {observed && <time>Fetched {observed} UTC</time>}
+      </div>}
+      {data?.unavailable && <div className="report-caveat">Some market data is unavailable. <button type="button"
+        onClick={() => retry(n => n + 1)}>Retry</button></div>}
+      <div className="report-actions">
+        {rows.length > 0 && <button type="button" className="rug-action" onClick={() => onMap(token)}>3D holders</button>}
+        <button type="button" onClick={() => onReplay(mint)}>Replay in 3D</button>
+      </div>
+      {pnl && (pnl.realizedPnlUsd != null || pnl.unrealizedPnlUsd != null) && (
+        <div className="report-pnl">
+          <span>Creator wallet · Solana PnL across tokens</span>
+          {pnl.realizedPnlUsd != null && <span className={'stat-v ' + pnlClass(pnl.realizedPnlUsd)}>Realized {fmtUsd(pnl.realizedPnlUsd)}</span>}
+          {pnl.unrealizedPnlUsd != null && <span className={'stat-v ' + pnlClass(pnl.unrealizedPnlUsd)}>Unrealized {fmtUsd(pnl.unrealizedPnlUsd)}</span>}
         </div>
       )}
     </section>
   );
 }
 
-function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
+function FundingTrace({ result, cgKey, rpcUrl, onWallet, onTrace }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -1446,6 +1452,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
   const request = useRef(null);
   const { mint, signature, creator } = result;
   useEffect(() => {
+    setPnlMap({});
     setReport(null);
     setError('');
     setLoading(false);
@@ -1459,11 +1466,11 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
     ];
     if (!addresses.length) return;
     let alive = true;
-    enrich([], addresses).then((r) => alive && setPnlMap(r.wallets || {})).catch(() => {});
+    enrich([], addresses, cgKey).then((r) => alive && setPnlMap(r.wallets || {})).catch(() => {});
     return () => {
       alive = false;
     };
-  }, [report]);
+  }, [report, cgKey]);
 
   async function trace() {
     const controller = new AbortController();
@@ -1520,7 +1527,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
             </button>
             {pnlMap[source.address]?.totalPnlUsd != null && (
               <span className={'fund-pnl ' + pnlClass(pnlMap[source.address].totalPnlUsd)}>
-                {fmtUsd(pnlMap[source.address].totalPnlUsd)}
+                Solana wallet PnL {fmtUsd(pnlMap[source.address].totalPnlUsd)}
               </span>
             )}
             {source.batchSize > 1 && <span>{source.batchSize} recipients in this payment</span>}
@@ -1539,7 +1546,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
                     <code>{fundingAmount(payment.lamports)}</code>
                     {pnlMap[address]?.totalPnlUsd != null && (
                       <span className={'fund-pnl ' + pnlClass(pnlMap[address].totalPnlUsd)}>
-                        {fmtUsd(pnlMap[address].totalPnlUsd)}
+                        Solana wallet PnL {fmtUsd(pnlMap[address].totalPnlUsd)}
                       </span>
                     )}
                   </div>
@@ -1556,7 +1563,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
                         rel="noreferrer" title={launch.signature}>
                         Signed launch ↗ <time>{fundingTime(launch.createdAt)}</time>
                       </a>
-                      <a href={'?mint=' + encodeURIComponent(launch.mint)} target="_blank"
+                      <a href={'/token/' + encodeURIComponent(launch.mint)} target="_blank"
                         rel="noreferrer" title={launch.mint}>
                         Inspect {token} ↗
                       </a>
@@ -1566,6 +1573,7 @@ function FundingTrace({ result, rpcUrl, onWallet, onTrace }) {
               );
             })}
           </ul>
+          {Object.keys(pnlMap).length > 0 && <GeckoCredit />}
           {!source.service && (
             <p>Shared funding alone doesn’t establish shared ownership. Exchanges and payout services can fund unrelated wallets.</p>
           )}

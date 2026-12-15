@@ -3,7 +3,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { createApi } from './plugin.js';
+import { createApi, setActionHeaders } from './plugin.js';
+import { isAddress } from './names.js';
 
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url));
 const MIME = new Map([
@@ -27,7 +28,8 @@ function loadAssets(root) {
       const path = join(directory, entry.name);
       const route = prefix + entry.name;
       if (entry.isDirectory()) visit(path, route + '/');
-      const type = MIME.get(extname(entry.name));
+      // Only the public discovery manifest is a downloadable JSON asset.
+      const type = route === '/actions.json' ? 'application/json' : MIME.get(extname(entry.name));
       if (!entry.isFile() || !type) continue;
       const body = readFileSync(path);
       const gzip = body.length > 1024 && /^(text\/|image\/svg)/.test(type) ? gzipSync(body) : null;
@@ -66,7 +68,12 @@ export function createProductionServer(root = DIST) {
     try {
       const route = req.url.split('?')[0];
       if (route.startsWith('/api/')) return await api(req, res, missing);
-      const asset = assets.get(route);
+      if (route === '/actions.json') {
+        setActionHeaders(res);
+        if (req.method === 'OPTIONS') return res.writeHead(204).end();
+      }
+      const report = route.startsWith('/token/') && isAddress(route.slice('/token/'.length));
+      const asset = assets.get(report ? '/index.html' : route);
       if (!asset) return missing();
       if (req.method !== 'GET' && req.method !== 'HEAD')
         return res.writeHead(405, { Allow: 'GET, HEAD' }).end();

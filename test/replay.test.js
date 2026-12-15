@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createReplayService, normalizeTrade, selectPools } from '../server/replay.js';
 import { atTime, groupAt, previousBuy, snapshot, timeline } from '../src/replay/model.js';
+import { tradeGraph } from '../src/replay/scene.js';
+import { layout, routeIds } from '../src/flight/scene.js';
 
 const [mint, other, curve, destination, a, b, c, d] = [...'23456789'].map((k) => '1'.repeat(31) + k);
 const signature = '1'.repeat(63) + 'A';
@@ -170,4 +172,35 @@ test('Replay isolates a second, rewinds to the group’s prior buy, and expires 
   assert.deepEqual(snapshot(frames, peak + 1, sellers).nodes, [
     { address: a, side: 'sell', usd: 8, active: false },
   ]);
+});
+
+test('3D Replay places token legs on opposite arms with no implied wallet-to-wallet route', () => {
+  const { frames } = timeline([
+    { time: 3, address: a, side: 'buy', price: 1, usd: 5 },
+    { time: 4, address: b, side: 'sell', price: 1, usd: 500 },
+    { time: 5, address: a, side: 'sell', price: 1, usd: 35 },
+  ]);
+  const graph = (i) => tradeGraph(snapshot(frames, i), mint, 'TKN');
+  const before = graph(0), current = graph(1), after = graph(2);
+  const { root, links, nodes } = current;
+  assert.equal(current.tradeReplay, true);
+  assert.equal(nodes[0].address, mint);
+  assert.deepEqual(routeIds(current), [root]);
+  assert.deepEqual(links.map((l) => [l.source, l.target]), [[b, root], [root, a]]);
+  const positions = layout(current, 1);
+  assert.ok(positions.get(a).x < 0 && positions.get(b).x > 0);
+  assert.notEqual(positions.get(a).z, positions.get(b).z);
+  assert.deepEqual(positions.get(a), layout(before, 1).get(a));
+  assert.ok(nodes[1].tradeCurrent && !nodes[2].tradeCurrent);
+  assert.ok(nodes[1].tradeSize > nodes[2].tradeSize);
+  assert.ok(layout(after, 1).get(a).x > 0);
+  assert.equal(after.nodes[1].metricLabel, '$40.00 / 60s');
+  assert.equal(after.nodes[1].parent, root);
+});
+
+test('3D Replay never invents swaps when a selected group has no recent activity', () => {
+  const empty = tradeGraph({ nodes: [] }, mint, 'TKN');
+  assert.equal(empty.nodes.length, 1);
+  assert.deepEqual(empty.links, []);
+  assert.deepEqual(routeIds(empty), [empty.root]);
 });

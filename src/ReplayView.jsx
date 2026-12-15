@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { getReplay } from './api.js';
 import { short } from './util.js';
 import { atTime, groupAt, previousBuy, snapshot, timeline } from './replay/model.js';
-import { createReplayScene } from './replay/scene.js';
+import { createScene } from './flight/scene.js';
+import { tradeGraph } from './replay/scene.js';
+import './flight/flight.css';
 import './replay/replay.css';
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -82,57 +84,113 @@ function PriceStrip({ frames, index, peak, seek }) {
   );
 }
 
-function WalletScene({ view, selected, onSelect }) {
+const emptyBranches = new Set();
+const idle = () => {};
+
+function WalletScene({ view, mint, symbol, selected, onSelect }) {
   const host = useRef(null);
   const scene = useRef(null);
   const select = useRef(onSelect);
   select.current = onSelect;
   const [hover, setHover] = useState(null);
+  const [orbit, setOrbit] = useState(true);
+  const [labels, setLabels] = useState(true);
+  const [spread, setSpread] = useState(0.72);
+  const [failed, setFailed] = useState(false);
+  const [stretch, setStretch] = useState(1);
+  const model = useMemo(() => tradeGraph(view, mint, symbol, stretch), [view, mint, symbol, stretch]);
   useEffect(() => {
-    scene.current = createReplayScene(host.current, {
-      onSelect: (address) => select.current(address),
-      onHover: (address, x, y) => setHover(address ? { address, x, y } : null),
+    // Give the two arms more room on wide screens without altering camera zoom.
+    const observer = new ResizeObserver(([{ contentRect: { width, height } }]) => {
+      if (height) setStretch(Math.max(1, Math.min(1.85, (0.76 * width) / height)));
     });
-    return () => scene.current.dispose();
+    observer.observe(host.current);
+    return () => observer.disconnect();
   }, []);
-  useEffect(() => scene.current.update(view.nodes, selected), [view, selected]);
-  const node = hover && view.nodes.find((n) => n.address === hover.address);
+  useEffect(() => {
+    if (failed) return;
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    const reduce = () => scene.current?.set({ reduced: motion.matches });
+    try {
+      scene.current = createScene(host.current, {
+        select: (id) => select.current(id === model.root ? null : id),
+        hover: (id) => setHover(id),
+        failed: () => setFailed(true),
+        // Time is controlled by the trade tape. Orbiting never seeks or loads a wallet.
+        tick: idle, layer: idle, manual: idle, expand: idle, edge: idle,
+      });
+    } catch {
+      setFailed(true);
+      return;
+    }
+    reduce();
+    motion.addEventListener('change', reduce);
+    return () => {
+      motion.removeEventListener('change', reduce);
+      scene.current?.destroy();
+      scene.current = null;
+    };
+  }, [failed, model.root]);
+  useEffect(() => {
+    scene.current?.build(model, emptyBranches, spread);
+  }, [model, spread, failed]);
+  useEffect(() => {
+    scene.current?.set({ orbit, labels, focus: selected });
+  }, [orbit, labels, selected, failed]);
+  const node = view.nodes.find((n) => n.address === (hover || selected));
   return (
     <div className="rp-orbit">
+      <div className="map-sky" />
       <div
         ref={host}
-        className="rp-scene"
-        role="img"
-        aria-label="Wallet activity around the market. Drag to orbit and scroll to zoom."
+        className="map-viewport rp-scene"
+        role="application"
+        tabIndex={0}
+        aria-label="3D trade replay. Drag to move, scroll to zoom. Use plus and minus to zoom or Escape to reset."
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') scene.current?.home();
+          else if (e.key === '+' || e.key === '=') scene.current?.zoom(1.25);
+          else if (e.key === '-') scene.current?.zoom(0.8);
+          else return;
+          e.preventDefault();
+        }}
       />
-      <button
-        className="rp-reset"
-        aria-label="Reset camera"
-        title="Reset camera"
-        onClick={() => scene.current.reset()}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.6"
-        >
-          <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
-          <circle cx="12" cy="12" r="3" />
-        </svg>
-      </button>
-      {node && (
-        <div
-          className="rp-tip"
-          style={{ left: 'clamp(82px,' + hover.x + 'px,100% - 82px)', top: Math.max(4, hover.y - 68) }}
-        >
-          <code>{short(node.address)}</code>
-          <span className={node.side}>{dollars(node.usd)} · 60s</span>
+      {failed ? (
+        <div className="rp-fallback" role="status">
+          <span>3D requires WebGL 2. The timeline and trade list are still available.</span>
+          <button onClick={() => setFailed(false)}>Retry 3D</button>
+        </div>
+      ) : (
+        <div className="rp-camera">
+          <label title="Spread the two trading arms in depth">
+            Depth
+            <input type="range" aria-label="Trade graph depth" min={0} max={1} step={0.01}
+              value={spread} onChange={(e) => setSpread(Number(e.target.value))} />
+          </label>
+          <button aria-pressed={orbit} title="Toggle drag between orbit and pan"
+            onClick={() => setOrbit(!orbit)}>{orbit ? 'Orbit' : 'Pan'}</button>
+          <button aria-pressed={labels} onClick={() => setLabels(!labels)}>Labels</button>
+          <button
+            className="rp-reset"
+            aria-label="Reset camera"
+            title="Reset camera"
+            onClick={() => scene.current?.home()}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none"
+              stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
         </div>
       )}
-      {!view.count && <p className="rp-empty">No trades from this group in the last 60 seconds.</p>}
+      {!failed && node && (
+        <div className="rp-tip">
+          <code>{short(node.address)}</code>
+          <span className={node.side}>Last {node.side} · {dollars(node.usd)} in 60s</span>
+        </div>
+      )}
+      {!failed && !view.count && <p className="rp-empty">No trades from this group in the last 60 seconds.</p>}
     </div>
   );
 }
@@ -227,7 +285,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
   const [copied, setCopied] = useState(false);
   const request = useRef(null);
   const members = useMemo(() => groupAt(frames, group), [frames, group]);
-  const prior = members ? previousBuy(frames, index, members) : -1;
+  const prior = useMemo(() => members ? previousBuy(frames, index, members) : -1, [frames, index, members]);
   const view = useMemo(
     () => snapshot(frames, index, members, selected),
     [frames, index, members, selected],
@@ -294,7 +352,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
     }
   }
   async function copy() {
-    const url = new URL(location.pathname, location.origin);
+    const url = new URL('/', location.origin);
     url.searchParams.set('replay', data.mint);
     url.searchParams.set('at', frame.time);
     if (members) {
@@ -380,13 +438,13 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
             {notice}
           </div>
         )}
-        <WalletScene view={view} selected={selected} onSelect={select} />
+        <WalletScene view={view} mint={data.mint} symbol={data.symbol} selected={selected} onSelect={select} />
         <div className="rp-key">
           <span>
-            <b className="buy">● Buys</b> <b className="sell">● Sells</b>
+            <b className="buy">● Buy</b> <b className="sell">● Sell</b><span className="rp-last"> · last side</span>
           </span>
           <span title="Each dot uses the wallet’s last side and total USD traded in the last 60 seconds. Bright dots traded this second.">
-            {view.nodes.length < view.count ? 'Top ' + view.nodes.length + ' of ' : ''}
+            {view.nodes.length < view.count ? 'Showing ' + view.nodes.length + ' of ' : ''}
             {view.count.toLocaleString('en-US')} {view.count === 1 ? 'wallet' : 'wallets'} ·{' '}
             <span className="rp-by">size by </span>60s volume
           </span>
@@ -504,7 +562,7 @@ export default function ReplayView({ data, memory, onData, onWallet, onTrace }) 
             ))}
           </span>
           <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
-            Powered by CoinGecko API
+            Data by Coingecko API
           </a>
         </div>
       </div>

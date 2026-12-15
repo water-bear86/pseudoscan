@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { short, fmtUsd, pnlClass } from './util.js';
 
-const SOL_MINT = 'So11111111111111111111111111111111111111112';
+import { sampleValue } from './market.js';
 
 // Common mint -> symbol for readable spoke labels (fallback to short mint).
 const MINT_SYMBOL = {
@@ -43,10 +43,11 @@ const tokenChips = (mints) => {
   return out;
 };
 
-const fmtToken = (mint, raw) => {
-  const dec = MINT_DECIMALS[mint] ?? 6;
+const fmtToken = (mint, raw, market) => {
+  const dec = market?.tokens?.[mint]?.decimals ?? MINT_DECIMALS[mint] ?? (MINT_SYMBOL[mint] ? 6 : null);
+  if (dec == null) return short(mint) + ' · ' + raw + ' raw';
   const v = (Number(raw) || 0) / Math.pow(10, dec);
-  const sym = MINT_SYMBOL[mint] || short(mint);
+  const sym = MINT_SYMBOL[mint] || market?.tokens?.[mint]?.symbol || short(mint);
   const s =
     v >= 1000
       ? v.toLocaleString(undefined, { maximumFractionDigits: 0 })
@@ -56,23 +57,23 @@ const fmtToken = (mint, raw) => {
   return `${s} ${sym}`;
 };
 
-const flowSummary = (n, dir) => {
+const flowSummary = (n, dir, market) => {
   const sol = dir === 'in' ? n.inSol : n.outSol;
   const mints = dir === 'in' ? n.inMints : n.outMints;
   const parts = [];
   if (sol > 0 && sol / 1e9 >= 0.0001) parts.push(`◎ ${fmtSol(sol)}`);
   const entries = Object.entries(mints || {}).sort((a, b) => b[1] - a[1]);
   for (const [m, raw] of entries) {
-    parts.push(fmtToken(m, raw));
+    parts.push(fmtToken(m, raw, market));
     if (parts.length >= 2) break;
   }
   return parts.length ? parts.join(' · ') : '—';
 };
 
-const fmtTxAmount = (t) => {
+const fmtTxAmount = (t, market) => {
   if (t.kind === 'sol') return `◎ ${fmtSol(t.amount)}`;
   if (!t.mint) return 'token';
-  return fmtToken(t.mint, t.amount);
+  return fmtToken(t.mint, t.amount, market);
 };
 
 const timeAgo = (ts) => {
@@ -90,30 +91,8 @@ const timeAgo = (ts) => {
   return `${Math.floor(mo / 12)}y`;
 };
 
-// Aggregate USD value of a counterparty's recorded flow, folding SOL and SPL
-// transfers together with CoinGecko prices. Returns null when nothing is
-// priced, so the UI can hide the readout instead of printing a fake zero.
-function flowUsd(n, market) {
-  const tokens = market?.tokens;
-  if (!tokens) return null;
-  let total = 0;
-  let any = false;
-  const solPrice = tokens[SOL_MINT]?.priceUsd;
-  if (solPrice != null && n.sol) {
-    total += (Number(n.sol) / 1e9) * solPrice;
-    any = true;
-  }
-  for (const [mint, raw] of Object.entries(n.mints || {})) {
-    const t = tokens[mint];
-    if (t?.priceUsd == null) continue;
-    total += (Number(raw) / Math.pow(10, t.decimals ?? 6)) * t.priceUsd;
-    any = true;
-  }
-  return any ? total : null;
-}
-
-const CARD_W = 216;
-const CARD_H = 64;
+const CARD_W = 248;
+const CARD_H = 80;
 const GAP = 16;
 const W = 1500;
 const MARGIN = 90;
@@ -131,10 +110,10 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled, mark
   const allChips = tokenChips(n.mints);
   const label = n.name || n.label || short(n.address);
   const infra = n.kind && n.kind !== 'wallet';
-  const amount = flowSummary(n, dir);
+  const amount = flowSummary(n, dir, market);
   const mixed = n.inCount > 0 && n.outCount > 0;
   const pnl = market?.wallets?.[n.address];
-  const usd = flowUsd(n, market);
+  const { value: usd, partial } = sampleValue(n, market, dir);
 
   const onClick = (e) => {
     e.stopPropagation();
@@ -177,14 +156,15 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled, mark
         <span className="fn-amount">{amount}</span>
         {pnl?.totalPnlUsd != null && (
           <span className={'fn-pnl ' + pnlClass(pnl.totalPnlUsd)}>
-            {fmtUsd(pnl.totalPnlUsd)}
+            PnL {fmtUsd(pnl.totalPnlUsd)}
           </span>
         )}
         <span className="fn-count">
           {count} tx{count === 1 ? '' : 's'}
         </span>
       </span>
-      {!expanded && chips.length > 0 && (
+      {!expanded && usd != null && <span className="fn-usd">≈ {fmtUsd(usd)} now{partial ? ' · partial' : ''}</span>}
+      {!expanded && usd == null && chips.length > 0 && (
         <span className="fn-chips">{chips.slice(0, 4).join(' · ')}</span>
       )}
       {expanded && (
@@ -196,9 +176,9 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled, mark
             <span className="fn-kind">{n.label || n.kind}</span>
             {mixed && <span className="fn-split"> · {n.inCount} in / {n.outCount} out</span>}
           </span>
-          {usd != null && <span className="fn-usd">≈ {fmtUsd(usd)} in this sample</span>}
+          {usd != null && <span className="fn-usd">≈ {fmtUsd(usd)} at current prices{partial ? ' · partial' : ''}</span>}
           {pnl && (
-            <span className="fn-market">
+            <span className="fn-market">Solana wallet PnL
               {pnl.realizedPnlUsd != null && (
                 <span className="market-real">realized {fmtUsd(pnl.realizedPnlUsd)}</span>
               )}
@@ -218,7 +198,7 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled, mark
               {n.txs.map((t, i) => (
                 <div className="fn-tx" key={i}>
                   <span className={`fn-tx-arrow ${t.dir}`}>{t.dir === 'in' ? '▲' : '▼'}</span>
-                  <span className="fn-tx-amt">{fmtTxAmount(t)}</span>
+                  <span className="fn-tx-amt">{fmtTxAmount(t, market)}</span>
                   <span className="fn-tx-time">{timeAgo(t.blockTime)}</span>
                 </div>
               ))}
@@ -232,11 +212,14 @@ function NodeCard({ n, dir, x, y, expanded, onToggle, onRecenter, disabled, mark
   );
 }
 
-export default function FlowView({ center, centerName, data, market, loading, pending, onRecenter }) {
+export default function FlowView({ center, centerName, data, market, loading, pending, onRecenter, onFocusWallet }) {
   const scrollRef = useRef(null);
   const drag = useRef(null);
   const [expanded, setExpanded] = useState(null); // { dir, address } | null
 
+  useEffect(() => {
+    onFocusWallet(expanded?.address || null);
+  }, [expanded, onFocusWallet]);
   const inflows = data?.inflows || [];
   const outflows = data?.outflows || [];
   const centerPnl = market?.wallets?.[center];
@@ -388,7 +371,7 @@ export default function FlowView({ center, centerName, data, market, loading, pe
               <span className="fw-addr">{short(center)}</span>
               {centerPnl?.totalPnlUsd != null && (
                 <span className={'fw-pnl ' + pnlClass(centerPnl.totalPnlUsd)}>
-                  {fmtUsd(centerPnl.totalPnlUsd)}
+                  Solana PnL {fmtUsd(centerPnl.totalPnlUsd)}
                 </span>
               )}
               <span className="fw-hint">click to inspect · double-click to recenter</span>

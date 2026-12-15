@@ -74,9 +74,9 @@ export default function Inspector({
           </div>
         )}
 
-        {node.kind === 'wallet' && pnl && (
+        {(!node.kind || node.kind === 'wallet') && pnl && (
           <div className="market-block">
-            <div className="section-label">Market PnL</div>
+            <div className="section-label">Solana wallet PnL · all tokens</div>
             <div className="bal-row">
               <span className="stat-k">Realized</span>
               <span className={'stat-v ' + pnlClass(pnl.realizedPnlUsd)}>{fmtUsd(pnl.realizedPnlUsd) || '—'}</span>
@@ -92,7 +92,7 @@ export default function Inspector({
             {pnl.top?.length > 0 && (
               <div className="market-tokens">
                 {pnl.top.map((t) => (
-                  <div className="bal-row" key={t.symbol}>
+                  <div className="bal-row" key={t.symbol + ':' + pnl.top.indexOf(t)}>
                     <span className="muted small">{t.symbol}</span>
                     <span className={'stat-v small ' + pnlClass(t.realizedPnlUsd)}>
                       {fmtUsd(t.realizedPnlUsd) || '—'}

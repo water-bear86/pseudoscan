@@ -14,7 +14,9 @@ import { isAddress } from './names.js';
 const ROOT = 'https://pro-api.coingecko.com/api/v3/onchain/';
 const TTL = 5 * 60_000;
 const MAX_CACHE = 256;
-const MAX_ITERMS = 40;
+const MAX_HOLDERS = 40;
+const MAX_ACTIVE = 8;
+const MAX_WAITING = 48;
 
 export class GeckoError extends Error {
   constructor(status, message) {
@@ -24,7 +26,7 @@ export class GeckoError extends Error {
 }
 
 const num = (v) => {
-  if (v == null || v === '') return null;
+  if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 };
@@ -87,11 +89,11 @@ export function normalizeTokenData(body) {
   const price = num(a.price_usd) ?? num(a.price) ?? num(a.close) ?? null;
   return {
     decimals,
-    priceUsd: price,
+    priceUsd: price != null && price >= 0 ? price : null,
     marketCapUsd: num(a.market_cap_usd) ?? num(a.mcap) ?? num(a.market_cap) ?? null,
     fdvUsd: num(a.fdv_usd) ?? num(a.fully_diluted_valuation) ?? null,
     volumeUsd:
-      num(a.volume_usd_h24) ?? num(a.volume_usd) ?? num(a.total_volume) ?? null,
+      num(a.volume_usd_h24) ?? num(a.volume_usd?.h24) ?? num(a.volume_usd) ?? num(a.total_volume) ?? null,
     reserveUsd: num(a.total_reserve_in_usd) ?? null,
     totalSupply: num(a.total_supply) ?? null,
     circulatingSupply: num(a.circulating_supply) ?? null,
@@ -102,15 +104,18 @@ export function normalizeTopHolders(body) {
   const a = body?.data?.attributes;
   if (!Array.isArray(a?.holders)) return null;
   const rows = [];
-  for (const h of a.holders.slice(0, MAX_ITERMS)) {
+  const seen = new Set();
+  for (const [i, h] of a.holders.slice(0, MAX_HOLDERS).entries()) {
     // A holder without a wallet address cannot be cross-checked against the
     // graph, so drop it rather than render a nameless percentage.
-    if (!isAddressLike(h.address)) continue;
+    if (!isAddressLike(h?.address) || seen.has(h.address)) continue;
+    seen.add(h.address);
+    const percentage = num(h.percentage);
     rows.push({
       address: h.address,
-      rank: Number.isInteger(h.rank) ? h.rank : rows.length + 1,
+      rank: Number.isInteger(h.rank) && h.rank > 0 ? h.rank : i + 1,
       amount: h.amount != null ? String(h.amount) : null,
-      percentage: num(h.percentage),
+      percentage: percentage != null && percentage >= 0 && percentage <= 100 ? percentage : null,
       valueUsd: num(h.value),
       averageBuyUsd: num(h.average_buy_price_usd),
       buyCount: Number.isInteger(h.total_buy_count) ? h.total_buy_count : null,
@@ -135,7 +140,7 @@ export function normalizeWalletPnl(body) {
   return {
     realizedPnlUsd: realized,
     unrealizedPnlUsd: unrealized,
-    totalPnlUsd: realized != null || unrealized != null ? (realized ?? 0) + (unrealized ?? 0) : null,
+    totalPnlUsd: realized != null && unrealized != null ? num(realized + unrealized) : null,
     tokenCount: Number.isInteger(a.total_tokens) ? a.total_tokens : null,
     top: stats.slice(0, 6).map((t) => ({
       symbol: str(t.symbol, 40),
@@ -154,114 +159,164 @@ export function createGecko(key, fetchFn = fetch) {
   key = typeof key === 'string' ? key.trim() : '';
   const cache = new Map();
   const pending = new Map();
-  let budget = 0;
-  let windowStart = 0;
+  const waiting = [];
+  let active = 0;
+  let budget = 250;
+  let windowStart = Date.now();
 
-  async function request(path, search = '') {
+  // Limit all requests sharing a key, including concurrent graph expansions.
+  async function request(path) {
     if (!key) throw new GeckoError(401, 'No CoinGecko key.');
     if (Date.now() - windowStart >= 60_000) {
       windowStart = Date.now();
       budget = 250;
     }
-    if (budget-- <= 0) throw new GeckoError(429, 'CoinGecko busy. Try again shortly.');
-    let res;
+    if (budget <= 0 || waiting.length >= MAX_WAITING)
+      throw new GeckoError(429, 'CoinGecko busy. Try again shortly.');
+    budget--;
+    const signal = AbortSignal.timeout(12_000);
+    if (active < MAX_ACTIVE) active++;
+    else await new Promise(resolve => waiting.push(resolve));
     try {
-      res = await fetchFn(ROOT + path + search, {
+      signal.throwIfAborted();
+      const res = await fetchFn(ROOT + path, {
         headers: { 'x-cg-pro-api-key': key, accept: 'application/json' },
         redirect: 'error',
-        signal: AbortSignal.any([AbortSignal.timeout(12000)]),
+        signal,
       });
-    } catch {
-      throw new GeckoError(503, 'CoinGecko did not respond.');
+      if (!res.ok) throw new GeckoError(res.status, 'CoinGecko error ' + res.status + '.');
+      return await res.json();
+    } finally {
+      // Transfer this slot directly to the next waiter.
+      if (waiting.length) waiting.shift()();
+      else active--;
     }
-    if (res.status === 401 || res.status === 403)
-      throw new GeckoError(res.status, 'CoinGecko rejected the key.');
-    if (res.status === 429) throw new GeckoError(429, 'CoinGecko rate limit reached.');
-    if (res.status === 404) throw new GeckoError(404, 'Not found.');
-    if (!res.ok) throw new GeckoError(res.status, 'CoinGecko error ' + res.status + '.');
-    return res.json();
   }
 
-  // Single-flight cache; failures are cached only as their null result (no).
-  const read = async (cacheKey, loader) => {
-    const hit = cache.get(cacheKey);
-    if (hit?.until > Date.now()) return hit.value;
-    if (pending.has(cacheKey)) return pending.get(cacheKey);
-    const job = loader()
-      .then((value) => {
-        if (value == null) return null;
-        if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
-        cache.set(cacheKey, { value, until: Date.now() + TTL });
-        return value;
-      })
-      .catch(() => null)
-      .finally(() => pending.delete(cacheKey));
-    pending.set(cacheKey, job);
-    return job;
+  // Cache each component with its actual retrieval time. A transient error
+  // never poisons the market snapshot for other requests sharing this key.
+  async function read(path, decode, onUnavailable) {
+    const hit = cache.get(path);
+    if (hit?.until > Date.now()) return hit;
+    if (!pending.has(path)) {
+      const job = request(path)
+        .then(body => {
+          const value = decode(body);
+          if (value == null) throw new GeckoError(502, 'Malformed response.');
+          return value;
+        })
+        .catch(error => {
+          if (error instanceof GeckoError && error.status === 404) return null;
+          throw error;
+        })
+        .then(value => {
+          const fetchedAt = Date.now();
+          const row = { value, fetchedAt, until: fetchedAt + (value == null ? 30_000 : TTL) };
+          if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
+          cache.set(path, row);
+          return row;
+        })
+        .finally(() => pending.delete(path));
+      pending.set(path, job);
+    }
+    try {
+      return await pending.get(path);
+    } catch {
+      onUnavailable?.();
+      return { value: null, fetchedAt: null };
+    }
+  }
+
+  const tokenInfo = (mint, fail) =>
+    read('networks/solana/tokens/' + mint + '/info', body => normalizeTokenInfo(mint, body), fail);
+  const tokenData = (mint, fail) =>
+    read('networks/solana/tokens/' + mint, body => {
+      const address = body?.data?.attributes?.address;
+      return address != null && address !== mint ? null : normalizeTokenData(body);
+    }, fail);
+  const topHolders = (mint, count = 10, fail) =>
+    read('networks/solana/tokens/' + mint + '/top_holders?holders=' + count + '&include_pnl_details=true',
+      body => Array.isArray(body?.data?.attributes?.holders) ? normalizeTopHolders(body) || [] : null, fail);
+
+  async function walletPnl(address, fail) {
+    const row = await read('wallets/' + address + '/pnl?networks=solana', body => {
+      const id = body?.data?.attributes?.wallet_address;
+      return id != null && id !== address ? null : normalizeWalletPnl(body);
+    }, fail);
+    return row.value;
+  }
+
+  async function tokenMarket(mint, fail) {
+    const [info, data, holders] = await Promise.all([
+      tokenInfo(mint, fail), tokenData(mint, fail), topHolders(mint, 10, fail),
+    ]);
+    if (!info.value && !data.value && !holders.value?.length) return null;
+    const sources = [info, data, holders].filter(row => row.value != null);
+    return {
+      ...info.value, ...data.value,
+      topHolders: holders.value,
+      fetchedAt: Math.min(...sources.map(row => row.fetchedAt)),
+    };
+  }
+
+  // A graph needs prices and decimals, not a separate holder report per
+  // token. Sorting makes identical selections share the same request.
+  async function quotes(mints, fail) {
+    if (!mints.length) return {};
+    const wanted = new Set(mints);
+    const row = await read('networks/solana/tokens/multi/' + [...wanted].sort().join(','), body => {
+      if (!Array.isArray(body?.data)) return null;
+      const tokens = {};
+      for (const data of body.data) {
+        const a = data?.attributes;
+        if (!wanted.has(a?.address)) continue;
+        tokens[a.address] = { ...normalizeTokenData({ data }), symbol: str(a.symbol, 40) };
+      }
+      return tokens;
+    }, fail);
+    const result = {};
+    for (const [mint, token] of Object.entries(row.value || {}))
+      result[mint] = { ...token, fetchedAt: row.fetchedAt };
+    return result;
+  }
+
+  return {
+    tokenInfo: async mint => (await tokenInfo(mint)).value,
+    tokenData: async mint => (await tokenData(mint)).value,
+    topHolders: async (mint, count) => (await topHolders(mint, count)).value,
+    walletPnl, tokenMarket, quotes, hasKey: !!key,
   };
-
-  const tokenInfo = (mint) =>
-    read('info:' + mint, async () => normalizeTokenInfo(mint, await request('networks/solana/tokens/' + mint + '/info')));
-
-  const tokenData = (mint) =>
-    read('data:' + mint, async () => normalizeTokenData(await request('networks/solana/tokens/' + mint)));
-
-  const topHolders = (mint, count = 10) =>
-    read('holders:' + mint, async () =>
-      normalizeTopHolders(
-        await request('networks/solana/tokens/' + mint + '/top_holders?holders=' + count + '&include_pnl_details=true'),
-      ),
-    );
-
-  const walletPnl = (address) =>
-    read('pnl:' + address, async () =>
-      normalizeWalletPnl(await request('wallets/' + address + '/pnl?networks=solana')),
-    );
-
-  // Static metadata + market data for a mint, merged for the graph. Two
-  // requests share one cache entry so a render never fires them twice.
-  const tokenMarket = (mint) =>
-    read('market:' + mint, async () => {
-      const [info, data, holders] = await Promise.all([
-        tokenInfo(mint),
-        tokenData(mint),
-        topHolders(mint, 10),
-      ]);
-      if (!info && !data) return null;
-      return { ...(info || {}), ...(data || {}), topHolders: holders || null };
-    });
-
-  return { tokenInfo, tokenData, topHolders, walletPnl, tokenMarket, hasKey: !!key };
 }
 
-// Orchestrate a bounded batch. `mints` and `wallets` are deduped, validated,
-// and resolved with partial results — an unavailable token never blocks the
-// rest of the batch.
-export async function enrich(gecko, { mints = [], wallets = [] } = {}) {
-  const uniqueMints = [...new Set((mints || []).filter(isAddress))].slice(0, 30);
-  const uniqueWallets = [...new Set((wallets || []).filter(isAddress))].slice(0, 40);
-  if (!gecko.hasKey)
-    return {
-      tokens: {},
-      wallets: {},
-      unavailable: !gecko.hasKey ? 'CoinGecko key not set.' : false,
-    };
-  const [tokenRows, walletRows] = await Promise.all([
-    Promise.allSettled(uniqueMints.map((mint) => gecko.tokenMarket(mint))),
-    Promise.allSettled(uniqueWallets.map((address) => gecko.walletPnl(address))),
-  ]);
-  const tokenMap = {};
+// Keep successful rows even when another source fails. A 404 indicates
+// missing coverage, while a provider or transport failure sets unavailable.
+export async function enrich(gecko, { mints = [], wallets = [], quotesOnly = false } = {}) {
+  if (!gecko.hasKey) return { tokens: {}, wallets: {}, unavailable: 'CoinGecko key not set.' };
+  const uniqueMints = [...new Set((mints || []).filter(isAddressLike))].slice(0, 30);
+  const uniqueWallets = [...new Set((wallets || []).filter(isAddressLike))].slice(0, 40);
   let unavailable = false;
-  uniqueMints.forEach((mint, i) => {
-    const row = tokenRows[i];
-    if (row.status === 'fulfilled' && row.value) tokenMap[mint] = row.value;
-    // A rejected mint is a signal other mints may also be un-indexed, not a hard failure.
-    if (row.status === 'rejected') unavailable = true;
-  });
-  const walletMap = {};
-  uniqueWallets.forEach((address, i) => {
-    const row = walletRows[i];
-    if (row.status === 'fulfilled' && row.value) walletMap[address] = row.value;
-  });
-  return { tokens: tokenMap, wallets: walletMap, unavailable };
+  const failed = () => { unavailable = true; };
+  async function collect(addresses, lookup) {
+    const result = {};
+    const entries = addresses.values();
+    async function next() {
+      for (const address of entries) {
+        try {
+          const row = await lookup(address, failed);
+          if (row) result[address] = row;
+        } catch {
+          failed();
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(6, addresses.length) }, next));
+    return result;
+  }
+  const [tokens, walletMap] = await Promise.all([
+    quotesOnly === true
+      ? gecko.quotes(uniqueMints, failed)
+      : collect(uniqueMints, gecko.tokenMarket),
+    collect(uniqueWallets, gecko.walletPnl),
+  ]);
+  return { tokens, wallets: walletMap, unavailable };
 }

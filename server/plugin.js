@@ -185,13 +185,26 @@ export function pseudoApi() {
   return { name: 'psuedo-api', configureServer: mount, configurePreviewServer: mount };
 }
 
-// Solana Blink (Actions) payload for a token analysis. A GET returns a card —
-// title, a grounded market summary, and an "Open in PSEUDO" external link — so
-// sharing the action URL unfurls as a Blink on supporting clients (X, Phantom).
-function actionBase(req) {
-  const host = req.headers.host || 'pseudoscan.xyz';
-  const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
-  return `${proto}://${host}`;
+const TOKEN_ACTION = '/api/actions/token/';
+
+// Restrict public CORS to the manifest and Action endpoints. Wallet clients
+// need to read both response headers before invoking the external link.
+export function setActionHeaders(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers',
+    'Content-Type, Authorization, Content-Encoding, Accept-Encoding, X-Accept-Action-Version, X-Accept-Blockchain-Ids');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Action-Version, X-Blockchain-Ids');
+  res.setHeader('X-Action-Version', '2.4.2');
+  res.setHeader('X-Blockchain-Ids', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp');
+}
+
+function actionBase(req, hosted) {
+  // Do not let the requester choose where a wallet client will send users.
+  const host = req.headers.host;
+  if (!hosted && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host))
+    return 'http://' + host;
+  return 'https://pseudoscan.xyz';
 }
 
 function compactUsd(n) {
@@ -201,14 +214,15 @@ function compactUsd(n) {
 }
 
 async function tokenAction(mint, gecko, base) {
-  const open = `${base}/?mint=${encodeURIComponent(mint)}`;
-  const icon = `${base}/pseudo-mark.svg`;
+  const label = 'Open in PSEUDO';
+  const href = base + TOKEN_ACTION + mint;
   const generic = {
-    icon,
-    title: 'Solana token',
-    description: 'Trace who is behind this token on PSEUDO.',
-    label: 'Open in PSEUDO',
-    links: { actions: [{ label: 'Open in PSEUDO', href: open }] },
+    type: 'action',
+    icon: base + '/pseudo-mark.svg',
+    title: `Solana token · ${mint.slice(0, 4)}…${mint.slice(-4)}`,
+    description: 'Inspect launch receipts and funding on Solana. Market data unavailable.',
+    label,
+    links: { actions: [{ type: 'external-link', label, href }] },
   };
   let m = null;
   try {
@@ -219,23 +233,24 @@ async function tokenAction(mint, gecko, base) {
   if (!m) return generic;
   const name = m.name || m.symbol || 'Solana token';
   const top = m.topHolders || [];
-  const conc = top.reduce((s, h) => s + (h.percentage || 0), 0);
   const bits = [];
   if (m.priceUsd != null) {
     const p = m.priceUsd >= 1 ? '$' + m.priceUsd.toFixed(2) : m.priceUsd >= 0.01 ? '$' + m.priceUsd.toFixed(4) : '$' + m.priceUsd.toExponential(2);
     bits.push(p);
   }
   if (m.marketCapUsd != null) bits.push('mcap $' + compactUsd(m.marketCapUsd));
-  if (m.holdersCount != null) bits.push(m.holdersCount.toLocaleString() + ' holders');
-  bits.push('trace creator, funders & holders');
-  const description =
-    bits.join(' · ') + (top.length ? ` — top ${top.length} wallets hold ${conc.toFixed(1)}% of supply.` : '.');
+  if (m.holdersCount != null) bits.push(m.holdersCount.toLocaleString('en-US') + ' holders');
+  if (top.length && top.every(h => Number.isFinite(h.percentage) && h.percentage >= 0) &&
+      new Set(top.map(h => h.address)).size === top.length) {
+    const share = top.reduce((sum, h) => sum + h.percentage, 0);
+    if (share <= 100) bits.push(`Top ${top.length} addresses hold ${share.toFixed(2)}% including infrastructure`);
+  }
+  bits.push('Inspect launch receipts and funding', 'Data by Coingecko API');
   return {
-    icon: m.image || icon,
+    ...generic,
+    icon: m.image || generic.icon,
     title: name + (m.symbol && m.symbol !== name ? ` (${m.symbol})` : ''),
-    description,
-    label: 'Open in PSEUDO',
-    links: { actions: [{ label: 'Open in PSEUDO', href: open }] },
+    description: bits.join(' · '),
   };
 }
 
@@ -256,23 +271,49 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
   let runningJobs = 0;
   const busy = res => json(res, 429, { error: 'Other searches are running. Try again shortly.' });
   return async (req, res, next) => {
+    // Production serves the manifest from dist. Vite serves it from public.
+    if (req.url.split('?')[0] === '/actions.json') {
+      setActionHeaders(res);
+      if (req.method === 'OPTIONS') return res.writeHead(204).end();
+      return next();
+    }
     if (!req.url.startsWith('/api/')) return next();
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
     if (p === '/api/health') {
       return json(res, 200, hosted ? { ok: true } : { ok: true, rpc: new URL(DEFAULT_RPC_URL).origin });
     }
-    if (hosted && req.headers['sec-fetch-site'] === 'cross-site' && !p.startsWith('/api/actions/'))
-      return json(res, 403, { error: 'Open this search on PSEUDO.' });
-    if (p.startsWith('/api/actions/token/') && req.method === 'GET') {
-      const mint = p.slice('/api/actions/token/'.length);
-      if (!isAddress(mint)) return json(res, 400, { error: 'Invalid token mint.' });
+    if (p.startsWith(TOKEN_ACTION)) {
+      setActionHeaders(res);
+      if (req.method === 'OPTIONS') return res.writeHead(204).end();
+      const mint = p.slice(TOKEN_ACTION.length);
+      if (!isAddress(mint)) return json(res, 400, { message: 'Invalid token mint.' });
+      const base = actionBase(req, hosted);
+      // Open the report without building a transaction, signing or sending
+      // account data to CoinGecko. The POST destination stays on this origin.
+      if (req.method === 'POST') {
+        const body = await readBody(req).catch(() => null);
+        if (!body || (body.account !== undefined && !isAddress(body.account)))
+          return json(res, 400, { message: 'Invalid Action request.' });
+        return json(res, 200, { type: 'external-link', externalLink: base + '/token/' + mint });
+      }
+      if (req.method !== 'GET') {
+        res.setHeader('Allow', 'GET, POST, OPTIONS');
+        return json(res, 405, { message: 'Use GET for the card or POST to open the report.' });
+      }
+      if (active >= 20 || (hosted && !allow(req, p)))
+        return json(res, 429, { message: 'Too many reports. Please retry shortly.' });
+      active++;
       try {
-        return json(res, 200, await tokenAction(mint, getServices().gecko, actionBase(req)));
+        return json(res, 200, await tokenAction(mint, getServices().gecko, base));
       } catch {
-        return json(res, 502, { error: 'Unavailable.' });
+        return json(res, 502, { message: 'Report unavailable.' });
+      } finally {
+        active--;
       }
     }
+    if (hosted && req.headers['sec-fetch-site'] === 'cross-site')
+      return json(res, 403, { error: 'Open this search on PSEUDO.' });
     if (p.startsWith('/api/job/') && req.method === 'GET') {
       const job = jobs.get(p.slice('/api/job/'.length));
       if (!job) return json(res, 404, { error: 'job not found' });
@@ -314,10 +355,14 @@ export function createApi({ hosted = false, coinGeckoKey } = {}) {
       if (p === '/api/enrich' && req.method === 'POST') {
         const mints = Array.isArray(params.mints) ? params.mints : [];
         const wallets = Array.isArray(params.wallets) ? params.wallets : [];
+        if (params.quotesOnly !== undefined && typeof params.quotesOnly !== 'boolean')
+          return json(res, 400, { error: 'Expected a boolean for quotesOnly.' });
         if (mints.length > 30 || wallets.length > 40 || mints.length + wallets.length > 70)
           return json(res, 400, { error: 'Too many items to enrich at once.' });
         try {
-          return json(res, 200, await enrich(getServices(cgKey).gecko, { mints, wallets }));
+          return json(res, 200, await enrich(getServices(cgKey).gecko, {
+            mints, wallets, quotesOnly: params.quotesOnly === true,
+          }));
         } catch {
           return json(res, 502, { error: 'Market enrichment is unavailable.' });
         }
