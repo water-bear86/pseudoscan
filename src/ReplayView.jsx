@@ -238,7 +238,7 @@ function FundingPanel({ funding, buyers, onInspect, onSelect, onClose, onWallet,
         </div>
       ) : (
         <div className="rp-scan">
-          <span>{checked} of {total} wallets checked</span>
+          <span>{checked} of {total} {total === 1 ? 'wallet' : 'wallets'} checked</span>
           {total >= 2 && retry && (
             <button onClick={scan}>{missing && !error ? 'Scan current' : 'Retry'}</button>
           )}
@@ -250,7 +250,7 @@ function FundingPanel({ funding, buyers, onInspect, onSelect, onClose, onWallet,
           <div className="rp-coverage">
             {failed > 0 && <span>{failed} unavailable</span>}
             {missing > 0 && <span>{missing} unchecked</span>}
-            {limited > 0 && <span>{limited} partial checks</span>}
+            {limited > 0 && <span>{limited} partial {limited === 1 ? 'check' : 'checks'}</span>}
           </div>
         )}
         {buyers && <p className="rp-scope">Checks up to 100 buyers by qualifying spend, including those who sold.</p>}
@@ -296,7 +296,7 @@ function FundingPanel({ funding, buyers, onInspect, onSelect, onClose, onWallet,
               )}
             {!!groups.length && (
               <p className="rp-caution">
-                {direct.length} unlabelled · {services.length} known services<br />
+                {direct.length} unlabelled · {services.length} known {services.length === 1 ? 'service' : 'services'}<br />
                 A shared sender doesn’t prove common ownership or what paid for a buy.
               </p>
             )}
